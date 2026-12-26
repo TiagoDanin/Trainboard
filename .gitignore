@@ -4,6 +4,9 @@
 .env
 .env.*
 
+# Often in a global gitignore, but it belongs to this repository
+!CLAUDE.md
+
 node_modules/
 dist/
 *.tgz
