@@ -1,0 +1,7 @@
+{
+  "name": "Alex",
+  "place": "Lisbon",
+  "utcOffset": 0,
+  "since": "2026-07-01",
+  "goal": { "weight": 74, "fat": 16, "start": "2026-10-01", "end": "2027-03-31", "safeWeeklyKg": 0.5 }
+}

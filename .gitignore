@@ -1,0 +1,10 @@
+# Health data, keys and passwords live only in these folders
+.data/
+.demo/
+.env
+.env.*
+
+node_modules/
+dist/
+*.tgz
+*.log

@@ -1,0 +1,224 @@
+import assert from 'node:assert/strict';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { strToU8, zipSync } from 'fflate';
+
+const dir = mkdtempSync(join(tmpdir(), 'trainboard-'));
+process.env.TRAINBOARD_DATA = dir;
+writeFileSync(join(dir, 'athlete.json'), JSON.stringify({ utcOffset: -3, since: '2026-05-23', perDumbbellUntil: { 'incline-bench-press-dumbbell': '2026-10-03' } }));
+const { all, one, openVault, run } = await import('./db.ts');
+const { saveHevy, saveStrava } = await import('./sources.ts');
+const { importSamsung } = await import('./samsung.ts');
+const { buildScreen, deletePage, listPages, saveLayout, savePage, validateBlocks } = await import('./blocks.ts');
+const { copyParts, requestEvolution } = await import('./evolve.ts');
+const { answerProposal, propose } = await import('./records.ts');
+const { proposeRoutines, sendRoutines } = await import('./routines.ts');
+const { checkPassword, checkToken, createToken, hashPassword } = await import('./auth.ts');
+const { exerciseKey } = await import('./exercises.ts');
+const { mondayOf, parseCsv, today } = await import('./util.ts');
+
+const set = (type: string, weight_kg: number | null, reps: number | null, distance_meters: number | null = null, duration_seconds: number | null = null) =>
+  ({ type, weight_kg, reps, distance_meters, duration_seconds });
+
+test('csv keeps quoted commas, quotes and line breaks', () => {
+  assert.deepEqual(parseCsv('a,"b, ""c""\nd"\r\n1,'), [['a', 'b, "c"\nd'], ['1', '']]);
+});
+
+test('every screen renders with no data at all', () => {
+  for (const page of listPages()) assert.ok(buildScreen(page.id).blocks.length);
+});
+
+test('the week runs from Monday to Sunday', () => {
+  assert.equal(mondayOf('2026-12-21'), '2026-12-21');
+  assert.equal(mondayOf('2026-12-24'), '2026-12-21');
+  assert.equal(mondayOf('2026-12-27'), '2026-12-21');
+  saveLayout('today', undefined, [{ type: 'week', size: 'wide' }]);
+  const { viz } = buildScreen('today').blocks[0];
+  assert.ok(viz.k === 'days');
+  assert.deepEqual(viz.days.map((d) => d.label), ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+  assert.equal(viz.days.filter((d) => d.when === 'today').length, 1);
+  run('DELETE FROM layouts');
+});
+
+test('pages: added with blocks, edited, renamed and deleted, while the built-in ones stay', () => {
+  const blocks = [{ type: 'week', size: 'wide' }];
+  const id = savePage({ name: 'Canoe Prep', icon: 'sailboat', theme: 'cardio', blocks });
+  assert.equal(id, 'canoe-prep');
+  assert.equal(buildScreen(id).hero.title, 'Canoe Prep');
+  assert.equal(buildScreen(id).byCoach, false);
+  saveLayout(id, 'Two weeks out', [...blocks, { type: 'sleep', size: 'small' }]);
+  assert.equal(buildScreen(id).blocks.length, 2);
+  assert.equal(buildScreen(id).byCoach, true);
+  assert.throws(() => savePage({ name: 'Canoe prep', blocks }), /already exists/);
+  assert.throws(() => savePage({ name: 'Bad', blocks: [{ type: 'nope', size: 'wide' }] }), /does not exist/);
+  assert.equal(listPages().some((p) => p.id === 'bad'), false);
+  savePage({ id, name: 'Paddling' });
+  assert.deepEqual(listPages().map((p) => p.name), ['Today', 'Strength', 'Cardio', 'Body', 'Paddling']);
+  assert.throws(() => deletePage('today'), /built-in/);
+  deletePage(id);
+  assert.throws(() => buildScreen(id), /does not exist/);
+  assert.equal(one('SELECT count(*) n FROM layouts')!.n, 0);
+});
+
+test('a saved layout survives the removal of a block type', () => {
+  run("INSERT INTO layouts (screen, blocks) VALUES ('today', ?)", JSON.stringify([{ type: 'gone', size: 'wide' }, { type: 'week', size: 'wide' }]));
+  assert.deepEqual(buildScreen('today').blocks.map((b) => b.type), ['week']);
+  run('DELETE FROM layouts');
+});
+
+test('replacing a version drops files that the new one does not have, and changes stay off outside the Sprite', () => {
+  const [from, to] = [join(dir, 'new'), join(dir, 'app')];
+  for (const [path, body] of [[from, 'new'], [to, 'old']]) {
+    mkdirSync(join(path, 'server'), { recursive: true });
+    writeFileSync(join(path, 'server', 'a.ts'), body);
+  }
+  writeFileSync(join(to, 'server', 'stale.ts'), '');
+  writeFileSync(join(to, 'keep.json'), '');
+  copyParts(from, to, ['server']);
+  assert.equal(readFileSync(join(to, 'server', 'a.ts'), 'utf8'), 'new');
+  assert.ok(!existsSync(join(to, 'server', 'stale.ts')));
+  assert.ok(existsSync(join(to, 'keep.json')));
+  delete process.env.TRAINBOARD_EVOLVE;
+  assert.throws(() => requestEvolution('Add a block with the longest streak'), /Sprite/);
+});
+
+test('the same lift gets one key whatever Hevy calls it', () => {
+  for (const title of ['Remada Sentada (Cabo)', 'Remada Sentada (Cabo) - Pega Reta', 'Remada Sentada com Pegada em V (Cabo)', 'remada-sentada-cabo', 'Seated Cable Row']) {
+    assert.equal(exerciseKey(title), 'seated-cable-row');
+  }
+});
+
+test('hevy import is local time, idempotent and keeps cardio out of the sets', () => {
+  const workout = {
+    id: 'w1', title: 'Treino', start_time: '2026-09-05T01:30:00+00:00', exercises: [
+      { title: 'Caminhada', sets: [set('normal', null, null, 1000, 400)] },
+      { title: 'Supino Inclinado (Halter)', sets: [set('warmup', 5, 12), set('normal', 14, 10)] },
+      { title: 'Corrida', sets: [set('normal', null, null, 2600, 1400)] },
+    ],
+  };
+  saveHevy([workout]);
+  saveHevy([workout]);
+  const sets = all('SELECT date, time, load_kg FROM sets ORDER BY set_no');
+  assert.equal(sets.length, 2);
+  assert.deepEqual({ ...sets[1] }, { date: '2026-09-04', time: '22:30', load_kg: 28 });
+  assert.equal(all('SELECT * FROM activities').length, 2);
+});
+
+test('strava wins over the same run in hevy and skips mirrored gym sessions', () => {
+  const base = { name: 'x', distance: 2660, moving_time: 1397 };
+  saveStrava([
+    { ...base, id: 1, sport_type: 'Run', start_local: '2026-09-04T22:40:00' },
+    { ...base, id: 2, sport_type: 'WeightTraining', start_local: '2026-09-04T22:30:00' },
+  ]);
+  assert.deepEqual(all("SELECT source FROM activities WHERE sport = 'run'").map((r) => r.source), ['strava']);
+  assert.equal(one("SELECT count(*) n FROM activities WHERE source = 'strava'")!.n, 1);
+});
+
+test('samsung zip: metadata line, UTC, naps, double step counters and overlap with the gym', async () => {
+  const file = (name: string, header: string, rows: string[]) => ({ [`export/com.samsung.${name}.20260901.csv`]: strToU8(`com.samsung.${name},1,2\n${header}\n${rows.join('\n')}\n`) });
+  writeFileSync(join(dir, 's.zip'), zipSync({
+    ...file('shealth.step_daily_trend', 'day_time,count,distance,calorie', ['2026-09-10 00:00:00.000,3000,2000,90,', '2026-09-10 00:00:00.000,7000,5000,200,']),
+    ...file('shealth.sleep', 'sleep_duration,sleep_score,com.samsung.health.sleep.end_time', ['400,80,2026-09-10 12:00:00.000,', '40,,2026-09-10 20:00:00.000,']),
+    ...file('health.weight', 'weight,body_fat,muscle_mass,com.samsung.health.weight.start_time', ['86.4,25.1,,2026-09-11 01:00:00.000,']),
+    ...file('shealth.exercise', 'com.samsung.health.exercise.exercise_type,com.samsung.health.exercise.duration,com.samsung.health.exercise.start_time',
+      ['5001,7200000,2026-09-09 22:00:00.000,', '15002,3600000,2026-09-05 01:40:00.000,']),
+    'export/photo.jpg': new Uint8Array(10),
+  }));
+  assert.deepEqual(await importSamsung(join(dir, 's.zip')), { days: 1, weighIns: 1 });
+  const day = one("SELECT steps, sleep_min, sleep_score FROM days WHERE date = '2026-09-10'");
+  assert.deepEqual({ ...day }, { steps: 7000, sleep_min: 400, sleep_score: 80 });
+  assert.equal(one('SELECT date FROM measurements')!.date, '2026-09-10');
+  assert.deepEqual(all("SELECT date, time, sport FROM activities WHERE source = 'samsung'").map((r) => ({ ...r })), [{ date: '2026-09-09', time: '19:00', sport: 'volleyball' }]);
+  writeFileSync(join(dir, 'bad.zip'), 'not a zip');
+  await assert.rejects(importSamsung(join(dir, 'bad.zip')), /zip/);
+});
+
+test('layout validation rejects unknown blocks, unknown exercises, too many side blocks and overflow', () => {
+  assert.throws(() => validateBlocks([{ type: 'constructor', size: 'wide' }]), /does not exist/);
+  assert.throws(() => validateBlocks([{ type: 'exercise', size: 'wide', exercise: 'nothing' }]), /has no sets/);
+  assert.throws(() => validateBlocks(Array(3).fill({ type: 'volume', size: 'large' })), /8 cells/);
+  assert.throws(() => validateBlocks(Array(5).fill({ type: 'week', size: 'side' })), /Up to 4/);
+  assert.equal(validateBlocks([{ type: 'exercise', size: 'wide', exercise: 'incline-bench-press-dumbbell' }]).length, 1);
+});
+
+test('a proposal is only stored when confirmed, once, with the edited values', () => {
+  const id = propose('measurement', { source: 'Fitdays', values: { weight_kg: 86.9 } });
+  assert.equal(one("SELECT count(*) n FROM measurements WHERE source = 'fitdays'")!.n, 0);
+  answerProposal(id, 'save', { weight_kg: '86,7' });
+  assert.deepEqual({ ...one("SELECT date, weight_kg, fat_pct FROM measurements WHERE source = 'fitdays'") }, { date: today(), weight_kg: 86.7, fat_pct: null });
+  assert.throws(() => answerProposal(id, 'save'), /already answered/);
+  assert.throws(() => propose('measurement', { values: { weight_kg: 869 } }), /must be between/);
+});
+
+test('routines: checked against Hevy ids, and a failure halfway never sends the same one twice', async (t) => {
+  run("INSERT INTO hevy_exercises (id, name, type) VALUES ('LEG', 'Leg Press', 'weight_reps')");
+  const old = { id: 'r1', title: 'Old', folder_id: 7, updated_at: '2026-12-20', exercises: [] };
+  run("INSERT INTO hevy_routines VALUES ('r1', 'Old', 7, '2026-12-20', ?)", JSON.stringify(old));
+  const routine = (title: string, more: object = {}) => ({ title, exercises: [{ id: 'LEG', rest_seconds: 90, note: 'Slow', sets: [{ count: 2, weight_kg: 55, reps: 12, reps_to: 15 }] }], ...more });
+  assert.throws(() => proposeRoutines([{ title: 'A', exercises: [{ id: 'NOPE', sets: [{ reps: 10 }] }] }]), /does not exist/);
+  assert.throws(() => proposeRoutines([routine('A', { replaces: 'other' })]), /not in Hevy/);
+  assert.throws(() => proposeRoutines([{ title: 'A', exercises: [{ id: 'LEG', sets: [{ weight_kg: 50 }] }] }]), /needs reps/);
+
+  const first = proposeRoutines([routine('Draft')]);
+  const id = proposeRoutines([routine('A', { replaces: 'r1' }), routine('B')]);
+  assert.equal(one('SELECT status FROM proposals WHERE id = ?', first)!.status, 'discarded');
+
+  const writes: string[] = [];
+  let broken = true;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (init.method === 'GET') return Response.json({ page_count: 1, routines: [old] });
+    const { routine: sent } = JSON.parse(String(init.body));
+    writes.push(`${init.method} ${sent.title} ${sent.folder_id}`);
+    assert.deepEqual(sent.exercises[0].sets.map((s: { rep_range: object }) => s.rep_range), [{ start: 12, end: 15 }, { start: 12, end: 15 }]);
+    return init.method === 'POST' && broken ? new Response('{}', { status: 500 }) : Response.json({});
+  });
+  await assert.rejects(sendRoutines(id, 'key'), /error 500/);
+  broken = false;
+  await sendRoutines(id, 'key');
+  assert.deepEqual(writes, ['PUT A 7', 'POST B 7', 'POST B 7']);
+  const saved = one('SELECT status, data FROM proposals WHERE id = ?', id)!;
+  assert.equal(saved.status, 'saved');
+  assert.equal(JSON.parse(saved.data as string).previous[0].title, 'Old');
+  await assert.rejects(sendRoutines(id, 'key'), /already answered/);
+});
+
+test('sessions: password, purpose, expiry and tampering', () => {
+  const vault = openVault();
+  vault.set('password', hashPassword('right'));
+  assert.ok(checkPassword('right', vault.get('password')!));
+  assert.ok(!checkPassword('wrong', vault.get('password')!));
+  const token = createToken(vault, 'session');
+  assert.ok(checkToken(vault, 'session', token));
+  assert.ok(!checkToken(vault, 'strava', token));
+  assert.ok(!checkToken(vault, 'session', token.replace(/\.\d+\./, '.9999999999999.')));
+  assert.ok(!checkToken(vault, 'session', createToken(vault, 'session', -1)));
+  vault.set('password', hashPassword('new'));
+  assert.ok(!checkToken(vault, 'session', token));
+});
+
+test('exercise progress: a plateau, a gain and a drop read differently', () => {
+  const add = (exercise: string, loads: number[]) => loads.forEach((load, i) =>
+    run("INSERT INTO sets (date, time, exercise, set_no, kind, load_kg, reps, source) VALUES (?, '10:00', ?, 1, 'normal', ?, 10, 'manual')", `2026-10-0${i + 1}`, exercise, load));
+  add('flat', [20, 30, 30, 30]);
+  add('up', [20, 25, 30]);
+  add('down', [20, 30, 25]);
+  const meta = (exercise: string) => {
+    run("INSERT INTO layouts (screen, blocks) VALUES ('today', ?)", JSON.stringify(validateBlocks([{ type: 'exercise', size: 'wide', exercise }])));
+    return buildScreen('today').blocks[0].meta;
+  };
+  assert.equal(meta('flat'), '3 sessions at this load');
+  assert.equal(meta('up'), '+10 kg since Oct 1');
+  assert.equal(meta('down'), 'Peak 30 kg');
+  run('DELETE FROM layouts');
+});
+
+test('blocks still render when a sync leaves odd rows behind', () => {
+  run("INSERT INTO sets (date, time, workout, exercise, set_no, kind, load_kg, reps, source) VALUES (?, '10:00', NULL, 'new-exercise', 1, 'normal', NULL, 12, 'hevy')", today());
+  for (const page of listPages()) {
+    const { hero, blocks } = buildScreen(page.id);
+    assert.ok(!/NaN|undefined|null|Infinity/.test(JSON.stringify(hero)), hero.title);
+    for (const { viz: _, ...text } of blocks) assert.ok(!/NaN|undefined|null|Infinity/.test(JSON.stringify(text)), text.label);
+  }
+});
