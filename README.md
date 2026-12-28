@@ -73,11 +73,11 @@ The same activity recorded by two apps is counted once.
 
 ### Another app
 
-Ask the coach: "Connect my Strava". The engineer writes one file in `server/connectors/`, the checks run, and a card for the key, the login or the file appears in Sources. The connector stays on your Sprite.
+Ask the coach: "Connect my Oura ring". The engineer writes one file in `server/connectors/`, the checks run, and a card for the key, the login or the file appears in Sources. The connector stays on your Sprite.
 
-The engineer cannot read the web. `server/connectors/apis.md` gives it the addresses and fields of Oura, WHOOP and Intervals.icu. For another service, put what you know in the message, for example "Connect my Strava. It uses OAuth, scope activity:read_all. Take dates from start_date_local and sports from sport_type, like Canoeing." Three trials with that message went live in under a minute each; a shorter one had produced a wrong scope.
+The engineer cannot read the web. `server/connectors/apis.md` gives it the addresses and fields of Oura, WHOOP and Intervals.icu. For another service, put what you know about its API in the message: the kind of login, the scope, the names of the fields. In the trials, a short message about a service that is not in that file produced a wrong scope.
 
-It works for a service with an API open to one person or with a file you can export. Some to ask for: Strava, Whoop, Oura, Zwift, TrainingPeaks, Intervals.icu, Withings, MyFitnessPal, COROS, Suunto, Wahoo, Zepp, Google Calendar, Apple Calendar, Google Health, Polar, Rouvy, MyWhoosh, Cronometer, Yazio, Lifesum, Lose It!, FatSecret, Fuelin, Concept2, Hammerhead, Peloton, Frontier X, Eight Sleep, Renpho, Mi Fitness (Xiaomi), BodySpec, ClassPass, Urban Sports Club, TrainerRoad, Xert, Clue, Flo, Ultrahuman, Fitbod, Strong, Technogym, LYFTA and Google Sheets. Connectors store activities, days and body measurements, so meals or calendar events also need a change to the app. Read the terms of the service first: [some do not allow AI](docs/limits-and-lessons.md#other-services-and-ai).
+It works for a service with an API open to one person or with a file you can export. Some to ask for: Whoop, Oura, Zwift, TrainingPeaks, Intervals.icu, Withings, MyFitnessPal, COROS, Suunto, Wahoo, Zepp, Google Calendar, Apple Calendar, Google Health, Polar, Rouvy, MyWhoosh, Cronometer, Yazio, Lifesum, Lose It!, FatSecret, Fuelin, Concept2, Hammerhead, Peloton, Frontier X, Eight Sleep, Renpho, Mi Fitness (Xiaomi), BodySpec, ClassPass, Urban Sports Club, TrainerRoad, Xert, Clue, Flo, Ultrahuman, Fitbod, Strong, Technogym, LYFTA and Google Sheets. Connectors store activities, days and body measurements, so meals or calendar events also need a change to the app. Read the terms of the service first: [some do not allow AI](docs/limits-and-lessons.md#other-services-and-ai).
 
 ## Repository layout
 

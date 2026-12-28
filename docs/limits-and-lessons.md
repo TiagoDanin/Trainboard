@@ -14,7 +14,7 @@
 
 ## Other services and AI
 
-A connector fills the database that the coach reads, and the coach is an AI model. Each service has its own terms for that. The [Strava API policy](https://www.strava.com/legal/api_policy), for example, does not allow data from its API in AI applications, which is why Strava is not in this repository. If you ask the coach to connect a service like that, it is your decision, on your Sprite and with your own API app, and the service may revoke the access.
+A connector fills the database that the coach reads, and the coach is an AI model. Each service has its own terms for that, and some do not allow data from their API in AI applications. If you ask the coach to connect a service like that, it is your decision, on your Sprite and with your own API app, and the service may revoke the access.
 
 ## Lessons
 

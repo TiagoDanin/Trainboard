@@ -25,7 +25,7 @@ A change to the interface is done after you look at it at 390, 1440 and 2560 pix
 
 ## Add a source
 
-Write `server/connectors/<service>.ts` with a default export of type `Connector`; `garmin.ts` is the example. The form, the login, the keys and the saving are in `server/connectors.ts`. Strava stays out of the repository because its API policy does not allow AI applications.
+Write `server/connectors/<service>.ts` with a default export of type `Connector`; `garmin.ts` is the example. The form, the login, the keys and the saving are in `server/connectors.ts`. A service whose terms do not allow AI applications stays out of the repository.
 
 ## Add a block
 
