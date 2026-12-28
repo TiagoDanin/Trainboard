@@ -7,6 +7,8 @@ export type Athlete = {
   name: string; place: string;
   /** Hours from UTC. A fixed offset: places with daylight saving are off by an hour for part of the year. */
   utcOffset: number;
+  /** Of the weekday the app writes in the titles of routines, like "pt-BR". */
+  language: string;
   /** Older history is ignored by every import. */
   since: string;
   goal: { weight: number; fat: number; start: string; end: string; safeWeeklyKg: number };
@@ -17,7 +19,7 @@ export type Athlete = {
 const DAY = 86_400_000;
 const day = (offset: number) => new Date(Date.now() + offset * DAY).toISOString().slice(0, 10);
 const DEFAULTS: Athlete = {
-  name: 'the athlete', place: 'local time', utcOffset: 0, since: day(-180),
+  name: 'the athlete', place: 'local time', utcOffset: 0, language: 'en', since: day(-180),
   goal: { weight: 75, fat: 18, start: day(-90), end: day(60), safeWeeklyKg: 0.5 }, perDumbbellUntil: {},
 };
 

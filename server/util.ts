@@ -17,6 +17,8 @@ export const addDays = (date: string, n: number) => new Date(Date.parse(date) + 
 export const mondayOf = (date: string) => addDays(date, -((new Date(date).getUTCDay() + 6) % 7));
 export const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / DAY);
 
+export const weekday = (date: string, style: 'long' | 'short' = 'long', language = 'en') => new Intl.DateTimeFormat(language, { weekday: style, timeZone: 'UTC' }).format(new Date(`${date}T00:00:00Z`));
+
 /** Empty stays null: a missing value is never a zero. */
 export function num(value: unknown): number | null {
   if (value === null || value === undefined || value === '' || value === 'null') return null;

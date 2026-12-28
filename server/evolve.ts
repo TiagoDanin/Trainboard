@@ -1,17 +1,17 @@
-// Lets the app change its own code. A second `claude -p` edits a copy of the source; the copy only replaces the running
+// Lets the app change its own code. A second agent edits a copy of the source; the copy only replaces the running
 // app after it type-checks, builds, passes the tests and boots on a copy of the data. Every version can be undone.
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { claudeAccess } from './coach.ts';
-import { all, DATA_DIR, db, one, run, type Vault } from './db.ts';
+import { bedrock, converse, ENGINEER_MODEL } from './bedrock.ts';
+import { all, DATA_DIR, db, one, run } from './db.ts';
+import { engineerTools } from './engineer.ts';
 import { UserError } from './util.ts';
 
 const APP = resolve(import.meta.dirname, '..');
 const HOME = join(DATA_DIR, 'evolve');
 const WORK = join(HOME, 'work');
 const VERSIONS = join(HOME, 'versions');
-const MODEL = 'claude-opus-5-6';
 const ATTEMPTS = 3;
 const KEEP = 10;
 const MINUTE = 60_000;
@@ -20,8 +20,8 @@ const CHECK_PORT = 8099;
 /** Only these folders are ever copied into the running app. */
 export const PARTS = ['server', 'web', 'dist'];
 const CONFIG = ['package.json', 'tsconfig.json', 'vite.config.ts', 'README.md'];
-/** The login, this file and the checks stay as they are, so a change can never remove its own safety net. */
-export const LOCKED = ['server/auth.ts', 'server/evolve.ts', 'server/check.ts', 'server/routines.ts', 'server/trainboard.test.ts'];
+/** The login, the engineer and the checks stay as they are, so a change can never remove its own safety net. */
+export const LOCKED = ['server/auth.ts', 'server/bedrock.ts', 'server/engineer.ts', 'server/evolve.ts','server/check.ts', 'server/routines.ts', 'server/trainboard.test.ts'];
 
 const TASK = `You maintain Trainboard, a fitness dashboard (React 19 + Vite in web/, plain Node + SQLite in server/, TypeScript run natively by Node). You are in a working copy of its source. Make the change requested below and nothing else.
 
@@ -33,12 +33,12 @@ RULES
 - No new dependencies and no network calls. Do not read or write anything outside this folder, and never touch credentials.
 - These files are locked and any edit to them is thrown away: ${LOCKED.join(', ')}, and the config files in the root.
 - Only additive schema changes: new tables with CREATE TABLE IF NOT EXISTS. Never delete or rewrite the athlete's data.
-- You cannot run commands. The type check, build, tests and a boot test run after you finish.
+- You only have the file tools: list_files, search, read_file, edit_file, create_file. Make the change with them, do not describe it. The type check, build, tests and a boot test run after you finish.
 
 When done, answer with one or two plain sentences, up to 40 words, telling the athlete what changed and where to see it.`;
 
 type Result = { ok: boolean; out: string };
-function command(cmd: string, args: string[], options: { cwd: string; env?: Record<string, string>; input?: string; timeout: number }) {
+function command(cmd: string, args: string[], options: { cwd: string; env?: Record<string, string>; timeout: number }) {
   return new Promise<Result>((done) => {
     const env = { PATH: process.env.PATH, HOME: process.env.HOME, ...options.env } as unknown as NodeJS.ProcessEnv;
     const child = spawn(cmd, args, { cwd: options.cwd, env, timeout: options.timeout });
@@ -46,8 +46,7 @@ function command(cmd: string, args: string[], options: { cwd: string; env?: Reco
     const add = (chunk: Buffer) => { out = (out + chunk).slice(-20_000); };
     child.stdout.on('data', add);
     child.stderr.on('data', add);
-    child.stdin.on('error', () => {});
-    child.stdin.end(options.input ?? '');
+    child.stdin.end();
     child.on('error', (error) => done({ ok: false, out: error.message }));
     child.on('close', (code) => done({ ok: code === 0, out }));
   });
@@ -67,20 +66,17 @@ function prepare() {
   symlinkSync(join(APP, 'node_modules'), join(WORK, 'node_modules'), 'junction');
 }
 
-async function write(vault: Vault, request: string, problem: string): Promise<Result> {
-  const access = await claudeAccess(vault);
-  if (!access) return { ok: false, out: 'no access to Claude' };
-  const input = `${TASK}\n\nREQUEST\n${request}${problem ? `\n\nYour previous attempt is already in this folder but failed a check. Fix it:\n${problem.slice(-6000)}` : ''}`;
-  const result = await command('claude', [
-    '-p', '--output-format', 'json', '--model', MODEL, '--effort', 'medium', '--max-turns', '80', '--no-session-persistence', '--setting-sources', '',
-    '--strict-mcp-config', '--tools', 'Read,Edit,Write,Glob,Grep', '--allowedTools', 'Edit(./server/**),Edit(./web/**)',
-    '--disallowedTools', `Read(/${DATA_DIR}/*.db*)`, '--permission-mode', 'dontAsk',
-  ], { cwd: WORK, env: access.env, input, timeout: 15 * MINUTE });
-  try {
-    // Claude Code may also print JSON warnings, so the result is the last line that looks like JSON.
-    const answer = JSON.parse(result.out.split('\n').findLast((l) => l.startsWith('{')) ?? '');
-    return { ok: !answer.is_error, out: String(answer.result ?? answer.subtype) };
-  } catch { return { ok: false, out: result.out.slice(-600) || 'the editor stopped' }; }
+/** Returns the summary for the athlete and whether any file was changed. */
+async function write(request: string, problem: string) {
+  const endpoint = await bedrock();
+  if (!endpoint) throw new Error('no access to Bedrock');
+  let edited = false;
+  const summary = await converse({
+    endpoint, model: ENGINEER_MODEL, system: TASK, maxTurns: 80, maxTokens: 8000, tools: engineerTools(WORK, LOCKED), signal: AbortSignal.timeout(15 * MINUTE),
+    content: [{ text: `REQUEST\n${request}${problem ? `\n\nYour previous attempt is already in this folder but failed a check. Fix it:\n${problem.slice(-6000)}` : ''}` }],
+    onResult(name) { edited ||= name === 'edit_file' || name === 'create_file'; },
+  });
+  return { edited, summary };
 }
 
 async function boots(): Promise<Result> {
@@ -120,23 +116,23 @@ function restart() {
   spawn('sprite-env', ['services', 'restart', 'http'], { detached: true, stdio: 'ignore' }).on('error', () => console.error('evolve: restart the server to load the new version')).unref();
 }
 
-async function evolve(vault: Vault, id: number, request: string) {
+async function evolve(id: number, request: string) {
   await command('sprite-env', ['keep-awake', '--for', '45m'], { cwd: DATA_DIR, timeout: 10_000 });
   let problem = '';
   try {
     prepare();
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       status(id, 'working');
-      const written = await write(vault, request, problem);
-      if (!written.ok) { problem = written.out; break; }
+      const written = await write(request, problem);
+      if (!written.edited || !written.summary) { problem = problem || 'You finished without changing any file. Make the change with edit_file or create_file.'; continue; }
       status(id, 'checking');
       const checked = await check();
       if (!checked.ok) { problem = checked.out; continue; }
       copyParts(APP, join(VERSIONS, String(id)), PARTS);
       copyParts(WORK, APP, PARTS);
       for (const old of readdirSync(VERSIONS).map(Number).sort((a, b) => b - a).slice(KEEP)) rmSync(join(VERSIONS, String(old)), { recursive: true, force: true });
-      status(id, 'live', written.out);
-      tell(`${written.out}\n\nIt is live. To go back, open Sources and undo the last app change.`);
+      status(id, 'live', written.summary);
+      tell(`${written.summary}\n\nIt is live. To go back, open Sources and undo the last app change.`);
       return restart();
     }
     throw new Error(problem);
@@ -159,11 +155,11 @@ export function requestEvolution(request: string) {
 
 let busy = false;
 /** Called by the server after each conversation: the coach only queues the request, because its own process ends with the answer. */
-export function runQueued(vault: Vault) {
+export function runQueued() {
   const next = one("SELECT id, request FROM evolutions WHERE status = 'queued' ORDER BY id LIMIT 1");
   if (busy || !next) return;
   busy = true;
-  void evolve(vault, next.id as number, next.request as string).finally(() => { busy = false; });
+  void evolve(next.id as number, next.request as string).finally(() => { busy = false; });
 }
 
 /** A change cut short by a restart never replaced anything. */

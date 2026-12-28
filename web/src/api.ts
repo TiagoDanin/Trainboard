@@ -12,9 +12,9 @@ export type Message = { id: number; role: 'athlete' | 'coach'; body: string; pho
 export type RecordProposal = { id: number; kind: 'measurement' | 'day' | 'activity'; data: RecordData };
 export type RoutinesProposal = { id: number; kind: 'routines'; data: RoutinesData };
 export type Proposal = RecordProposal | RoutinesProposal;
-type Source = { connected?: boolean; app?: boolean; until?: string | null; via?: string };
+type Source = { connected?: boolean; app?: boolean; until?: string | null };
 export type State = {
-  sources: Record<'hevy' | 'strava' | 'samsung' | 'scale' | 'claude', Source>;
+  sources: Record<'hevy' | 'strava' | 'samsung' | 'scale' | 'bedrock', Source>;
   messages: Message[];
   proposals: Proposal[];
   pages: Page[];

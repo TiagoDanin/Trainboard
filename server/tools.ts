@@ -1,15 +1,17 @@
-// MCP server (stdio, newline-delimited JSON-RPC) that `claude -p` starts. These tools are all the coach can touch.
-import { createInterface } from 'node:readline';
+// The tools of the coach. They are all it can touch.
+import { execFile } from 'node:child_process';
+import { join } from 'node:path';
+import type { Tool } from './bedrock.ts';
 import { buildScreen, CATALOG, deletePage, ICONS, listPages, saveLayout, savePage, SIZES, THEMES } from './blocks.ts';
-import { openReadOnly } from './db.ts';
+import { DATA_DIR } from './db.ts';
 import { requestEvolution } from './evolve.ts';
 import { KINDS, propose } from './records.ts';
-import { proposeRoutines } from './routines.ts';
+import { proposedTitles, proposeRoutines } from './routines.ts';
 import { UserError } from './util.ts';
 
-const MAX_ROWS = 200;
-const pages = () => listPages().map((p) => p.id).join(', ');
-const page = { type: 'string', description: `Page id. Now: ${pages()}` };
+const QUERY_TIMEOUT = 10_000;
+// A getter, because the pages change while the server runs.
+const page = { type: 'string', get description() { return `Page id. Now: ${listPages().map((p) => p.id).join(', ')}`; } };
 const title = { type: 'string', description: 'Headline with the conclusion, up to 45 characters. Omit to let the app write it.' };
 const blocks = {
   type: 'array', items: {
@@ -24,35 +26,43 @@ const blocks = {
 const summary = (id: string) => buildScreen(id).blocks.map((b) => [b.label, b.value, b.unit, b.meta].filter(Boolean).join(' ')).join(' | ');
 
 type Args = Record<string, unknown>;
-const TOOLS = [
+export const TOOLS: Tool[] = [
   {
-    name: 'query', description: `Runs one SELECT on the SQLite database with the athlete's data (up to ${MAX_ROWS} rows).`,
+    name: 'query', description: "Runs one SELECT on the SQLite database with the athlete's data (up to 200 rows).",
     inputSchema: { type: 'object', properties: { sql: { type: 'string' } }, required: ['sql'] },
     call({ sql }: Args) {
       // SELECT-only on a read-only handle: ATTACH and writes are both out of reach.
       if (!/^\s*(select|with)\b/i.test(String(sql))) throw new UserError('Only SELECT is allowed.');
-      const db = openReadOnly();
-      try {
-        const rows = [];
-        for (const row of db.prepare(String(sql)).iterate()) if (rows.push(row) >= MAX_ROWS) break;
-        return JSON.stringify(rows);
-      } finally { db.close(); }
+      return new Promise<string>((done, fail) => {
+        const env = { TRAINBOARD_DATA: DATA_DIR, SystemRoot: process.env.SystemRoot } as unknown as NodeJS.ProcessEnv;
+        execFile(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, 'query.ts'), String(sql)], { env, timeout: QUERY_TIMEOUT, maxBuffer: 16 * 1024 * 1024 }, (error, stdout, stderr) => {
+          if (error) fail(new UserError(error.killed ? 'The query took too long. Make it simpler.' : stderr.trim() || 'The query failed.'));
+          else done(stdout.trim());
+        });
+      });
     },
   },
   {
-    name: 'view_board', description: 'Shows a page: `requests` is the layout that build_board accepts, `blocks` has the numbers already computed.',
+    name: 'view_board', description: 'Shows a page: `blocks` is the layout in the format build_board accepts, `computed` is what each block says now.',
     inputSchema: { type: 'object', properties: { page }, required: ['page'] },
-    call: (a: Args) => JSON.stringify(buildScreen(String(a.page))),
+    call(a: Args) {
+      const { hero, requests } = buildScreen(String(a.page));
+      return JSON.stringify({ title: hero.title, blocks: requests, computed: summary(String(a.page)) });
+    },
   },
   {
     name: 'build_board',
-    description: `Replaces the blocks of any page. To change, add or remove a single block, read the page with view_board and send its requests back with that change. Below the photo there is a grid of 4 columns × 2 rows (8 cells): small=1 cell, wide=2 across, tall=2 down, large=2×2. Up to 4 extra blocks can use size "side", tall panels in a row over the photo: use all 4, most important first, because a smaller screen keeps the first ones there and moves the others below the grid. Blocks: ${
+    description: `Replaces the blocks of any page. To change, add or remove a single block, read the page with view_board and send its blocks back with that change; when the grid is full, make another block smaller or put the new one in place of the least important, and say which. Below the photo there is a grid of 4 columns × 2 rows (8 cells): small=1 cell, wide=2 across, tall=2 down, large=2×2. Up to 4 extra blocks can use size "side", tall panels in a row over the photo: use all 4, most important first, because a smaller screen keeps the first ones there and moves the others below the grid. Blocks: ${
       Object.entries(CATALOG).map(([k, d]) => `${k} (${d.help})`).join('; ')}.`,
     inputSchema: { type: 'object', required: ['page', 'blocks'], properties: { page, title, blocks } },
     call(a: Args) {
       const id = String(a.page);
+      const types = () => buildScreen(id).requests.map((r) => r.type);
+      const before = types();
       saveLayout(id, a.title, a.blocks);
-      return `Page ${id} built. Computed: ${summary(id)}`;
+      const now = types();
+      const gone = before.filter((t) => !now.includes(t));
+      return `Page ${id} built.${gone.length ? ` Removed from the page: ${gone.join(', ')}. Tell the athlete.` : ''} Computed: ${summary(id)}`;
     },
   },
   {
@@ -108,7 +118,7 @@ const TOOLS = [
   },
   {
     name: 'propose_routines',
-    description: 'Drafts routines for the Hevy app: a card shows them and the athlete taps "Send to Hevy". Put every routine of the request in one call; a new call replaces the card that is waiting. Exercise ids come from hevy_exercises, routine ids from hevy_routines.',
+    description: 'Drafts routines for the Hevy app: a card shows them and the athlete taps "Send to Hevy". Put every routine of the request in one call; a new call replaces the card that is waiting. Every exercise is its own entry in exercises, with its own id and only its own sets. Exercise ids come from <recent_lifts> or hevy_exercises, routine ids from hevy_routines. One routine looks like {"title":"Push","weekday":"Monday","exercises":[{"id":"<Hevy id>","rest_seconds":120,"sets":[{"count":1,"type":"warmup","weight_kg":30,"reps":12},{"count":3,"type":"normal","weight_kg":60,"reps":6,"reps_to":8}]},{"id":"<another Hevy id>","rest_seconds":90,"sets":[{"count":3,"type":"normal","weight_kg":20,"reps":10,"reps_to":12}]}]}.',
     inputSchema: {
       type: 'object', required: ['routines'],
       properties: {
@@ -116,7 +126,8 @@ const TOOLS = [
           type: 'array', items: {
             type: 'object', required: ['title', 'exercises'],
             properties: {
-              title: { type: 'string' }, replaces: { type: 'string', description: 'Id of the routine to overwrite. Omit to create a new one.' },
+              title: { type: 'string', description: 'Only the name of the workout. The app adds the day and the date' },
+              weekday: { type: 'string', enum: ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'], description: 'The day the athlete asked for. Omit when no day was given' }, replaces: { type: 'string', description: 'Id of the routine to overwrite. Omit to create a new one.' },
               exercises: {
                 type: 'array', items: {
                   type: 'object', required: ['id', 'sets'],
@@ -139,33 +150,6 @@ const TOOLS = [
         },
       },
     },
-    call: (a: Args) => `Card ${proposeRoutines(a.routines)} created. Nothing is in Hevy yet: tell the athlete to check the card and tap "Send to Hevy".`,
+    call: (a: Args) => `Card created with ${proposedTitles(proposeRoutines(a.routines))}. Nothing is in Hevy yet: tell the athlete to check the card and tap "Send to Hevy".`,
   },
 ];
-
-function handle(method: string, params: { name?: string; arguments?: Args; protocolVersion?: string }) {
-  if (method === 'initialize') {
-    return { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'trainboard', version: '0.2.0' } };
-  }
-  if (method === 'tools/list') return { tools: TOOLS.map(({ call: _, ...tool }) => tool) };
-  if (method === 'tools/call') {
-    const tool = TOOLS.find((t) => t.name === params.name);
-    if (!tool) return { content: [{ type: 'text', text: 'Unknown tool.' }], isError: true };
-    try {
-      return { content: [{ type: 'text', text: tool.call(params.arguments ?? {}) }] };
-    } catch (error) {
-      return { content: [{ type: 'text', text: (error as Error).message }], isError: true };
-    }
-  }
-  if (method === 'ping') return {};
-  return undefined;
-}
-
-createInterface({ input: process.stdin }).on('line', (line) => {
-  if (!line.trim()) return;
-  const { id, method, params } = JSON.parse(line);
-  if (id === undefined) return;
-  const result = handle(method, params ?? {});
-  const reply = result ? { result } : { error: { code: -32601, message: 'Method not found' } };
-  process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', id, ...reply })}\n`);
-});

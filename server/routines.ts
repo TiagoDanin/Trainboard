@@ -1,7 +1,8 @@
 // Hevy routines the coach drafts. The coach only writes a proposal; the server sends it to Hevy after the user confirms.
+import { ATHLETE } from './athlete.ts';
 import { all, one, run, transaction } from './db.ts';
 import { exerciseKey } from './exercises.ts';
-import { UserError } from './util.ts';
+import { addDays, today, UserError, weekday } from './util.ts';
 
 const API = 'https://api.hevyapp.com/v1';
 const TIMEOUT = 30_000;
@@ -84,7 +85,7 @@ function setGroup(s: Record<string, unknown>, where: string): SetGroup {
   const type = String(s.type ?? 'normal');
   if (!SET_TYPES.includes(type)) throw new UserError(`${where}: set type must be ${SET_TYPES.join(', ')}.`);
   const group: SetGroup = {
-    count: amount(s.count, `${where}: count`, 1, 10) ?? 1, type, weight_kg: amount(s.weight_kg, `${where}: weight_kg`, 0, 500, false),
+    count: amount(s.count, `${where}: count`, 1, 10) ?? 1, type, weight_kg: amount(s.weight_kg, `${where}: weight_kg`, 0, 500, false) || undefined, // 0 is how a model writes "unknown"
     reps: amount(s.reps, `${where}: reps`, 1, 100), reps_to: amount(s.reps_to, `${where}: reps_to`, 1, 100),
     meters: amount(s.meters, `${where}: meters`, 1, 100_000), seconds: amount(s.seconds, `${where}: seconds`, 1, 36_000),
   };
@@ -93,10 +94,27 @@ function setGroup(s: Record<string, unknown>, where: string): SetGroup {
   return group;
 }
 
+/** A small model gets dates wrong by a day, so it only names the weekday and the app writes the date: "Thu 31/12 · Legs". */
+function datedTitle(title: string, asked: unknown) {
+  const week = Array.from({ length: 7 }, (_, i) => addDays(today(), i));
+  const spoken = week.flatMap((d) => ['en', ATHLETE.language].flatMap((l) => [weekday(d, 'short', l), weekday(d, 'long', l)])).map((w) => w.replace('.', '').toLowerCase());
+  const [head, ...rest] = title.split(/\s*·\s*/);
+  const name = rest.length && (/\d{1,2}\/\d{1,2}/.test(head) || spoken.includes(head.toLowerCase())) ? rest.join(' · ') : title;
+  if (/\d{2}\/\d{2}/.test(name)) throw new UserError(`${title}: leave the date out of the title and give the weekday.`);
+  if (!asked) {
+    if (name !== title) throw new UserError(`${title}: give the weekday the athlete asked for. The app writes the date.`);
+    return name;
+  }
+  const date = week.find((d) => weekday(d) === asked);
+  if (!date) throw new UserError('weekday must be Monday, Tuesday, Wednesday, Thursday, Friday, Saturday or Sunday.');
+  const short = weekday(date, 'short', ATHLETE.language).replace('.', '');
+  return `${short[0].toUpperCase()}${short.slice(1)} ${date.slice(8)}/${date.slice(5, 7)} · ${name}`;
+}
+
 export function validateRoutines(input: unknown): RoutineDraft[] {
   const drafts = list(input, 'routines', 7).map((r): RoutineDraft => {
-    const title = text(r.title, 80);
-    if (!title) throw new UserError('Every routine needs a title.');
+    if (!text(r.title, 80)) throw new UserError('Every routine needs a title.');
+    const title = datedTitle(text(r.title, 80), r.weekday);
     const old = r.replaces ? one('SELECT id, title FROM hevy_routines WHERE id = ?', String(r.replaces)) : undefined;
     if (r.replaces && !old) throw new UserError(`Routine "${r.replaces}" is not in Hevy. Read the ids in hevy_routines.`);
     return {
@@ -105,10 +123,12 @@ export function validateRoutines(input: unknown): RoutineDraft[] {
         const found = one('SELECT id, name FROM hevy_exercises WHERE id = ?', String(e.id));
         if (!found) throw new UserError(`Exercise id "${e.id}" does not exist. Read the ids in hevy_exercises.`);
         const name = String(found.name);
-        return {
-          id: String(found.id), name, rest: amount(e.rest_seconds, `${name}: rest_seconds`, 0, 900) ?? 0, note: text(e.note, 300) || undefined,
-          sets: list(e.sets, `${name}: sets`, 10).map((s) => setGroup(s, name)),
-        };
+        const sets = list(e.sets, `${name}: sets`, 10).map((s) => setGroup(s, name));
+        if (new Set(sets.map((s) => JSON.stringify(s))).size < sets.length && sets.some((s) => s.count > 1)) throw new UserError(`${name}: equal sets go in one entry, with the total in count. Three sets are one entry with count 3.`);
+        // A small model may pile the sets of several exercises into one.
+        const loads = sets.flatMap((s) => (s.type === 'normal' && s.weight_kg ? [s.weight_kg] : []));
+        if (Math.min(...loads) < Math.max(...loads) / 2) throw new UserError(`${name}: the working sets go from ${Math.min(...loads)} to ${Math.max(...loads)} kg. Give each exercise its own entry with its own id, and mark light sets as type warmup.`);
+        return { id: String(found.id), name, rest: amount(e.rest_seconds, `${name}: rest_seconds`, 0, 900) ?? 0, note: text(e.note, 300) || undefined, sets };
       }),
     };
   });
@@ -125,6 +145,9 @@ export function proposeRoutines(input: unknown) {
     return Number(run("INSERT INTO proposals (kind, data) VALUES ('routines', ?)", JSON.stringify(data)).lastInsertRowid);
   });
 }
+
+export const proposedTitles = (id: number) => (JSON.parse(String(one('SELECT data FROM proposals WHERE id = ?', id)!.data)) as RoutinesData).routines
+  .map((r) => `"${r.title}" (${r.replaces ? `replaces "${r.replaces.title}"` : 'new'})`).join(', ');
 
 /* ---------- sending ---------- */
 

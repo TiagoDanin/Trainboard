@@ -5,7 +5,8 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { checkPassword, checkToken, cookie, createToken, isLoggedIn } from './auth.ts';
 import { buildScreen, deletePage, listPages } from './blocks.ts';
-import { claudeAccess, talk, type CoachEvent, type Photo } from './coach.ts';
+import { bedrock } from './bedrock.ts';
+import { talk, type CoachEvent, type Photo } from './coach.ts';
 import { all, DATA_DIR, one, openVault, run } from './db.ts';
 import { canEvolve, evolutionState, recoverEvolutions, runQueued, undoEvolution } from './evolve.ts';
 import { answerProposal, KINDS } from './records.ts';
@@ -53,9 +54,8 @@ const secret = (value: unknown, name: string) => {
 };
 
 async function state() {
-  const access = await claudeAccess(vault);
   return {
-    sources: { ...sourceStatus(vault), claude: { connected: !!access, via: access?.via } },
+    sources: { ...sourceStatus(vault), bedrock: { connected: !!await bedrock() } },
     messages: all('SELECT id, role, body, photo FROM (SELECT * FROM messages ORDER BY id DESC LIMIT 60) ORDER BY id'),
     proposals: all("SELECT id, kind, data FROM proposals WHERE status = 'pending' ORDER BY id").map((p) => ({ ...p, data: JSON.parse(p.data as string) })),
     kinds: KINDS, pages: listPages(), evolution: { enabled: canEvolve(), ...evolutionState() },
@@ -67,8 +67,9 @@ function board(id: unknown) {
   return rest;
 }
 
+vault.del('claude'); // the first versions ran on a Claude token and kept it here
 recoverEvolutions();
-runQueued(vault);
+runQueued();
 // An account connected before the coach could write routines has no exercise list yet.
 if (vault.get('hevy') && !one('SELECT 1 FROM hevy_exercises LIMIT 1')) syncHevy(vault.get('hevy')!).catch((e) => console.error('hevy', e.message));
 
@@ -90,7 +91,7 @@ async function chat(req: IncomingMessage, res: ServerResponse) {
     // A routine may have been edited on the phone. A slow Hevy must not hold the answer.
     const key = vault.get('hevy');
     if (key) await Promise.race([syncRoutines(key).catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
-    const answer = await talk(vault, asked, String(body.screen ?? 'today'), photo, emit, abort.signal);
+    const answer = await talk(asked, String(body.screen ?? 'today'), photo, emit, abort.signal);
     // Saved only after an answer, so a failed message can be sent again without polluting the history. The photo itself is not kept.
     run('INSERT INTO messages (role, body, photo) VALUES (?, ?, ?)', 'athlete', asked, photo ? 1 : 0);
     run('INSERT INTO messages (role, body) VALUES (?, ?)', 'coach', answer);
@@ -100,7 +101,7 @@ async function chat(req: IncomingMessage, res: ServerResponse) {
     emit({ t: 'error', v: error instanceof UserError ? error.message : 'The coach could not answer. Try again.' });
   } finally {
     talking = false;
-    runQueued(vault);
+    runQueued();
     res.end();
   }
 }
@@ -143,12 +144,6 @@ const ROUTES: Record<string, Route> = {
     const b = await readJson(req);
     if (b.action === 'send') { await sendRoutines(Number(b.id), vault.get('hevy')); return {}; }
     answerProposal(Number(b.id), String(b.action), b.values as Record<string, unknown>);
-    return {};
-  },
-  'POST /api/sources/claude': async (req) => {
-    const token = secret((await readJson(req)).token, 'token');
-    if (!token.startsWith('sk-ant-')) throw new UserError('A Claude token starts with sk-ant-. Create one with "claude setup-token".');
-    vault.set('claude', token);
     return {};
   },
   'POST /api/sources/hevy': async (req) => {

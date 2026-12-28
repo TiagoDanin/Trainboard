@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -12,12 +13,16 @@ const { all, one, openVault, run } = await import('./db.ts');
 const { saveHevy, saveStrava } = await import('./sources.ts');
 const { importSamsung } = await import('./samsung.ts');
 const { buildScreen, deletePage, listPages, saveLayout, savePage, validateBlocks } = await import('./blocks.ts');
+const { converse, MODEL } = await import('./bedrock.ts');
+const { recentLifts, situation } = await import('./coach.ts');
+const { engineerTools } = await import('./engineer.ts');
+const { TOOLS } = await import('./tools.ts');
 const { copyParts, requestEvolution } = await import('./evolve.ts');
 const { answerProposal, propose } = await import('./records.ts');
 const { proposeRoutines, sendRoutines } = await import('./routines.ts');
 const { checkPassword, checkToken, createToken, hashPassword } = await import('./auth.ts');
 const { exerciseKey } = await import('./exercises.ts');
-const { mondayOf, parseCsv, today } = await import('./util.ts');
+const { addDays, mondayOf, parseCsv, today, weekday } = await import('./util.ts');
 
 const set = (type: string, weight_kg: number | null, reps: number | null, distance_meters: number | null = null, duration_seconds: number | null = null) =>
   ({ type, weight_kg, reps, distance_meters, duration_seconds });
@@ -160,6 +165,20 @@ test('routines: checked against Hevy ids, and a failure halfway never sends the 
   assert.throws(() => proposeRoutines([{ title: 'A', exercises: [{ id: 'NOPE', sets: [{ reps: 10 }] }] }]), /does not exist/);
   assert.throws(() => proposeRoutines([routine('A', { replaces: 'other' })]), /not in Hevy/);
   assert.throws(() => proposeRoutines([{ title: 'A', exercises: [{ id: 'LEG', sets: [{ weight_kg: 50 }] }] }]), /needs reps/);
+  const mixed = (type: string) => proposeRoutines([{ title: 'A', exercises: [{ id: 'LEG', sets: [{ type, weight_kg: 17, reps: 12 }, { weight_kg: 62.5, reps: 8 }] }] }]);
+  assert.throws(() => mixed('normal'), /its own entry/);
+  mixed('warmup');
+  const triple = { count: 3, weight_kg: 55, reps: 12 };
+  assert.throws(() => proposeRoutines([{ title: 'A', exercises: [{ id: 'LEG', sets: [triple, triple, triple] }] }]), /one entry/);
+  const day = addDays(today(), 3);
+  const title = (written: string, asked?: string) => JSON.parse(String(one('SELECT data FROM proposals WHERE id = ?', proposeRoutines([routine(written, { weekday: asked })]))!.data)).routines[0].title;
+  const right = `${weekday(day, 'short')} ${day.slice(8)}/${day.slice(5, 7)} · Legs`;
+  assert.equal(title('Legs', weekday(day)), right);
+  assert.equal(title('Wed 01/01/2027 · Legs', weekday(day)), right);
+  assert.equal(title('Thu · Legs', weekday(day)), right);
+  assert.equal(title('Legs'), 'Legs');
+  assert.throws(() => title('Wed 01/01 · Legs'), /give the weekday/);
+  assert.throws(() => title('Legs', 'quinta'), /weekday must be/);
 
   const first = proposeRoutines([routine('Draft')]);
   const id = proposeRoutines([routine('A', { replaces: 'r1' }), routine('B')]);
@@ -212,6 +231,93 @@ test('exercise progress: a plateau, a gain and a drop read differently', () => {
   assert.equal(meta('up'), '+10 kg since Oct 1');
   assert.equal(meta('down'), 'Peak 30 kg');
   run('DELETE FROM layouts');
+});
+
+/** One frame of the AWS event stream, without the checksums, which are not verified. */
+function frame(type: string, data: object) {
+  const header = (name: string, value: string) => Buffer.concat([Buffer.from([name.length]), Buffer.from(name), Buffer.from([7, 0, value.length]), Buffer.from(value)]);
+  const headers = Buffer.concat([header(':event-type', type), header(':content-type', 'application/json')]);
+  const body = Buffer.from(JSON.stringify(data));
+  const start = Buffer.alloc(12);
+  start.writeUInt32BE(16 + headers.length + body.length, 0);
+  start.writeUInt32BE(headers.length, 4);
+  return Buffer.concat([start, headers, body, Buffer.alloc(4)]);
+}
+
+test('bedrock: runs the tools, reports their errors and returns the last text', async () => {
+  const use = (id: string, name: string, ...json: string[]) => [
+    frame('contentBlockStart', { start: { toolUse: { toolUseId: id, name } } }), ...json.map((input) => frame('contentBlockDelta', { delta: { toolUse: { input } } })),
+  ];
+  const turns = [
+    [frame('messageStop', { stopReason: 'max_tokens' })], // only reasoning: the turn is asked again
+    [frame('contentBlockDelta', { delta: { text: 'Let me check.' } }), ...use('a', 'add', '{"x":', '2}'), ...use('b', 'add', '{"x":'), ...use('c', 'nope', '{}')],
+    [frame('contentBlockDelta', { delta: { text: 'It is ' } }), frame('contentBlockDelta', { delta: { text: '3 é.' } })],
+  ];
+  const sent: any[] = [];
+  const server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    sent.push(JSON.parse(body));
+    // Cut in odd places, because the network does not respect the frames.
+    const bytes = Buffer.concat(turns[sent.length - 1]);
+    for (let at = 0; at < bytes.length; at += 7) res.write(bytes.subarray(at, at + 7));
+    res.end();
+  }).listen(0);
+  await new Promise((r) => server.once('listening', r));
+  const answer = await converse({
+    endpoint: { url: `http://127.0.0.1:${(server.address() as { port: number }).port}`, headers: {} }, model: MODEL, system: 's', content: [{ text: 'hi' }], maxTurns: 3, maxTokens: 10,
+    signal: AbortSignal.timeout(5000), tools: [{ name: 'add', description: 'd', inputSchema: {}, call: ({ x }) => String(x + 1) }],
+  });
+  server.close();
+  assert.equal(answer, 'It is 3 é.');
+  assert.deepEqual(sent.map((s) => 'additionalModelRequestFields' in s), [true, false, true]);
+  const [ok, cut, unknown] = sent[2].messages[2].content.map((c: any) => c.toolResult);
+  assert.deepEqual([ok.toolUseId, ok.status, ok.content[0].text], ['a', 'success', '3']);
+  assert.match(cut.content[0].text, /not valid JSON/);
+  assert.deepEqual([unknown.status, unknown.content[0].text], ['error', 'Unknown tool.']);
+});
+
+test('recent lifts: first load, last session and Hevy id, without the warmup', () => {
+  const add = (date: string, kind: string, load: number) => run("INSERT INTO sets (date, time, workout, exercise, set_no, kind, load_kg, reps, source) VALUES (?, '10:00', 'Pull', 'row-test', 1, ?, ?, 10, 'manual')", date, kind, load);
+  add('2026-06-01', 'normal', 40);
+  add(today(), 'warmup', 20);
+  add(today(), 'normal', 60);
+  add(today(), 'normal', 60);
+  run("INSERT INTO hevy_exercises (id, name, type, exercise, last_used) VALUES ('ROW', 'Row', 'weight_reps', 'row-test', ?)", today());
+  assert.ok(recentLifts().split('\n').includes(`row-test | ROW | 40 kg on 2026-06-01 | Pull ${today()} | 60x10 60x10`));
+});
+
+test('the coach is told how long ago the last workout was', () => {
+  assert.match(situation(), new RegExp(`Last workout on record: ${today()} \\(today\\)`));
+  const kept = all('SELECT id, date FROM sets WHERE date > ?', addDays(today(), -2));
+  run('UPDATE sets SET date = ? WHERE date > ?', addDays(today(), -2), addDays(today(), -2));
+  assert.match(situation(), /\(2 days ago, so none is recorded today\)/);
+  for (const r of kept) run('UPDATE sets SET date = ? WHERE id = ?', r.date, r.id);
+});
+
+test('the query tool only reads', async () => {
+  const query = TOOLS.find((t) => t.name === 'query')!;
+  assert.equal(await query.call({ sql: 'SELECT 1 AS a' }), '[{"a":1}]');
+  assert.throws(() => query.call({ sql: 'DELETE FROM sets' }), /Only SELECT/);
+  await assert.rejects(async () => query.call({ sql: 'WITH x AS (SELECT 1) DELETE FROM sets' }), /readonly/);
+});
+
+test('the engineer only touches the source, and never the locked files', () => {
+  const root = mkdtempSync(join(tmpdir(), 'engineer-'));
+  mkdirSync(join(root, 'server'));
+  writeFileSync(join(root, 'server/a.ts'), 'one\ntwo\ntwo\n');
+  writeFileSync(join(root, 'server/auth.ts'), 'lock');
+  writeFileSync(join(root, 'secret.ts'), 'x');
+  const call = (name: string, args: object) => engineerTools(root, ['server/auth.ts']).find((t) => t.name === name)!.call(args);
+  call('edit_file', { path: 'server/a.ts', old_text: 'one', new_text: '$& 1' });
+  assert.equal(readFileSync(join(root, 'server/a.ts'), 'utf8'), '$& 1\ntwo\ntwo\n');
+  assert.throws(() => call('edit_file', { path: 'server/a.ts', old_text: 'two', new_text: 'x' }), /2 times/);
+  assert.throws(() => call('edit_file', { path: 'web/../server/auth.ts', old_text: 'lock', new_text: 'x' }), /locked/);
+  for (const path of ['secret.ts', '../x.ts', 'server/../../x.ts', join(tmpdir(), 'x.ts'), 'node_modules/x.ts']) {
+    assert.throws(() => call('read_file', { path }), /out of reach/, path);
+    assert.throws(() => call('create_file', { path, content: '' }), /out of reach/, path);
+  }
+  assert.equal(call('search', { text: 'two' }), 'server/a.ts:2: two\nserver/a.ts:3: two');
 });
 
 test('blocks still render when a sync leaves odd rows behind', () => {

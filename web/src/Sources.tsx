@@ -48,7 +48,7 @@ const read = (form: HTMLFormElement, name: string) => String(new FormData(form).
 
 export function Sources({ state, onPhoto, onChange, onSignOut }: { state: State; onPhoto: () => void; onChange: () => Promise<void>; onSignOut: () => void }) {
   const [problem, setProblem] = useState('');
-  const { hevy, strava, samsung, scale, claude } = state.sources;
+  const { hevy, strava, samsung, scale, bedrock } = state.sources;
   const { evolution } = state;
   const custom = state.pages.filter((p) => !p.builtin);
   const send = async (path: string, body: unknown) => {
@@ -94,13 +94,13 @@ export function Sources({ state, onPhoto, onChange, onSignOut }: { state: State;
           <p>Send the photo in the chat. The coach reads the numbers and you check them before saving.</p>
           <button type="button" className="button" onClick={onPhoto}>Send scale photo</button>
         </section>
-        <Source
-          title="Claude" status={claude.connected ? (claude.via === 'connector' ? 'Connected by the connector' : 'Connected') : 'Not connected'} action="Save token"
-          help={<>This is what powers the coach. Run <code>claude setup-token</code> on your computer and paste the result.</>}
-          onSend={(f) => send('/api/sources/claude', { token: read(f, 'token') })}
-        >
-          <Field name="token" label={claude.connected ? 'Replace the token' : 'Token'} hidden required />
-        </Source>
+        <section className="glass source">
+          <header><h2>Amazon Bedrock</h2><span>{bedrock.connected ? 'Connected' : 'Not connected'}</span></header>
+          <p>
+            {bedrock.connected ? 'The coach runs on GLM 4.7 Flash, reads photos with Qwen3 VL and changes the app with GLM 4.7, all in your AWS account.'
+              : <>This is what powers the coach. In the <a href="https://fly.io/dashboard" target="_blank" rel="noreferrer">Fly dashboard</a>, open Sprites, Connectors, add Amazon Bedrock and allow this Sprite.</>}
+          </p>
+        </section>
         {(evolution.enabled || evolution.last) && (
           <Source
             title="App changes" status={evolution.running ? 'Changing now' : evolution.last ? 'Live' : 'None yet'} action="Undo last change" disabled={!evolution.last || !!evolution.running}
