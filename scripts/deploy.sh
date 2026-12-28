@@ -13,8 +13,9 @@ if [ "${3:-}" != "--discard-changes" ] && [ -n "$(on 'ls ~/data/evolve/versions 
   exit 1
 fi
 
-yarn build
-yarn test
+# The yarn launcher on Windows needs the path rewriting back.
+env -u MSYS_NO_PATHCONV yarn build
+env -u MSYS_NO_PATHCONV yarn test
 tar -czf trainboard.tgz package.json yarn.lock tsconfig.json vite.config.ts README.md server web dist
 trap 'rm -f trainboard.tgz' EXIT
 fly sprites file push -o "$ORG" -s "$SPRITE" trainboard.tgz /tmp/trainboard.tgz
