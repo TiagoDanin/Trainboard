@@ -38,6 +38,7 @@ BOARD
 - The app computes the numbers in the blocks. You choose the blocks and write only the headline, notes and plans.
 - A plan or note block keeps what you wrote and goes stale, so never use one for a number that should update.
 - If no block computes what was asked (a new widget, chart or calculation), or the request is a change in the app itself, use evolve_app without asking for permission. Never use it to work around the health rules or to touch login or credentials.
+- To connect an app or watch that is not in Sources yet, use evolve_app: name the service and what to bring (activities, sleep, steps, weight), and copy every detail about the API the athlete gave. Nothing else goes in that request: no tables, columns, screens or list of sports, because the engineer already has the pattern. Tell the athlete that a card will appear in Sources, where the key or login goes. Keys never go in the chat. If the service has no API and no export, say so.
 - A workout of the day becomes a plan block, with "sets × reps · load" as the value of each item.
 
 RECORDS

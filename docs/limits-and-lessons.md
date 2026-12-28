@@ -9,10 +9,12 @@
 - **GLM 4.7 Flash still misreads some requests.** Asked in Portuguese for the workout of a Thursday, it answered twice with the volleyball of another day. Requests in English did better. Routines can take from 8 to more than 50 seconds.
 - **Lists written by the coach are a snapshot.** Blocks of the app update by themselves; a `plan` or `note` block keeps what was written.
 - **Samsung Health has no API here.** Sleep and steps are as recent as the last .zip.
+- **Garmin has no API for one person.** It only opens to companies, so the app reads the CSV of Garmin Connect. That import and the Apple Health one were tested with files made for the tests.
+- **A new connector is not proven by the checks.** They show that it compiles and loads, not that the service answers as the engineer expects. In a trial, a first Oura connector passed every check and read the minutes of sleep from an endpoint that only has the score.
 
-## Strava and AI
+## Other services and AI
 
-The Strava API policy does not allow its data to be used with AI models, and it limits how long the data may be cached. The coach reads the same database that the Strava import fills. If you connect Strava, that is your decision and Strava may revoke the access. The app works without it.
+A connector fills the database that the coach reads, and the coach is an AI model. Each service has its own terms for that. The [Strava API policy](https://www.strava.com/legal/api_policy), for example, does not allow data from its API in AI applications, which is why Strava is not in this repository. If you ask the coach to connect a service like that, it is your decision, on your Sprite and with your own API app, and the service may revoke the access.
 
 ## Lessons
 

@@ -38,7 +38,7 @@ Things to ask: [demo.md](demo.md).
    |                   chooses among 18 blocks; server/blocks.ts computes them
    |- propose_record,  leave a card waiting in the chat
    |  propose_routines   -> you tap -> the server saves it or sends it to Hevy
-   '- evolve_app       queues a change to the app itself
+   '- evolve_app       queues a change to the app itself: a block, a feature, a new data source
                          -> a second agent, the engineer, edits a copy of the source
                          -> type check, build, tests, boot on a copy of the data
                          -> live, with the previous version kept for the undo
@@ -64,11 +64,20 @@ What is tested and what is not: [docs/fly-sprites.md](docs/fly-sprites.md).
 | Source | What it brings | How |
 |---|---|---|
 | Hevy | Sets, loads and reps; the coach also creates and replaces routines | API key |
-| Strava | Runs, canoeing and rides | OAuth, your own API app |
+| Garmin | Runs, rides and other activities | The CSV export of Garmin Connect |
+| Apple Health | Sleep, steps, heart rate, water, weight and workouts | The .zip export |
 | Samsung Health | Sleep, steps, heart rate, water, volleyball | The .zip export |
 | Photo | Weight and body fat from a scale or a watch screen | Sent in the chat, checked on a card |
 
 The same activity recorded by two apps is counted once.
+
+### Another app
+
+Ask the coach: "Connect my Strava". The engineer writes one file in `server/connectors/`, the checks run, and a card for the key, the login or the file appears in Sources. The connector stays on your Sprite.
+
+The engineer cannot read the web. `server/connectors/apis.md` gives it the addresses and fields of Oura, WHOOP and Intervals.icu. For another service, put what you know in the message, for example "Connect my Strava. It uses OAuth, scope activity:read_all. Take dates from start_date_local and sports from sport_type, like Canoeing." Three trials with that message went live in under a minute each; a shorter one had produced a wrong scope.
+
+It works for a service with an API open to one person or with a file you can export. Some to ask for: Strava, Whoop, Oura, Zwift, TrainingPeaks, Intervals.icu, Withings, MyFitnessPal, COROS, Suunto, Wahoo, Zepp, Google Calendar, Apple Calendar, Google Health, Polar, Rouvy, MyWhoosh, Cronometer, Yazio, Lifesum, Lose It!, FatSecret, Fuelin, Concept2, Hammerhead, Peloton, Frontier X, Eight Sleep, Renpho, Mi Fitness (Xiaomi), BodySpec, ClassPass, Urban Sports Club, TrainerRoad, Xert, Clue, Flo, Ultrahuman, Fitbod, Strong, Technogym, LYFTA and Google Sheets. Connectors store activities, days and body measurements, so meals or calendar events also need a change to the app. Read the terms of the service first: [some do not allow AI](docs/limits-and-lessons.md#other-services-and-ai).
 
 ## Repository layout
 
@@ -80,12 +89,12 @@ The same activity recorded by two apps is counted once.
 | `server/blocks.ts` | The pages and every block, with the numbers computed from the database |
 | `server/evolve.ts`, `server/engineer.ts`, `server/check.ts` | The self-change: write, check, swap, undo |
 | `server/routines.ts` | Hevy routines: draft, validate, send |
-| `server/records.ts`, `sources.ts`, `samsung.ts` | Confirmed records and imports |
+| `server/records.ts`, `sources.ts`, `samsung.ts`, `apple.ts` | Confirmed records and imports |
+| `server/connectors.ts`, `server/connectors/` | The sources the coach can add, one file per service. Garmin is the example |
 | `server/athlete.ts` | Loads who the app is for from the data folder |
 | `web/` | React 19 and Vite; all colours, fonts and spacing are tokens in `styles.css` |
 | `example/` | The fictional athlete used by `yarn demo` |
 | `scripts/deploy.sh` | Builds and sends the app to a Sprite |
-| `video/shotlist.md` | The plan of the demo video |
 | `docs/` | [Setup](docs/setup.md), [Sprites](docs/fly-sprites.md), [security](docs/security.md), [limits and lessons](docs/limits-and-lessons.md), [submission](docs/SUBMISSION.md) |
 
 About 4,000 lines of TypeScript and CSS, with six runtime dependencies: React, React DOM, fflate, lucide-react, react-body-highlighter and the Urbanist font.
@@ -107,7 +116,7 @@ First sync with a real Hevy account: 50 workouts, 764 sets, 451 exercises in the
 - **One athlete per Sprite.** There are no accounts, only a password.
 - **A new block can calculate wrong.** The checks prove that it compiles, builds, renders and starts, not that its number is right. Compare it with something you know before you trust it, and undo it if it is off.
 - **Code the coach writes runs as the app.** The login, the checks and the code that writes to Hevy are locked, but a new block could still read the file with the keys. See [docs/security.md](docs/security.md).
-- **Strava forbids using its API data with AI.** Read [docs/limits-and-lessons.md](docs/limits-and-lessons.md) before you connect it.
+- **A connector the coach writes can read the wrong field.** It is only tried with your account after it is live. Compare the first import with the app it came from.
 - It is a training tool, not medical advice.
 
 ## Set it up on your Sprite

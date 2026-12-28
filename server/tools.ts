@@ -90,7 +90,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: 'evolve_app',
-    description: 'Changes the code of the app itself: a new kind of block or chart, another calculation, a new behaviour, a visual fix. Use it when the existing blocks cannot do it. An engineer that only sees your text does the work in a few minutes, and it goes live by itself if every check passes.',
+    description: 'Changes the code of the app itself: a new kind of block or chart, another calculation, a new behaviour, a visual fix, a connector for another app or watch (Oura, Whoop, Intervals.icu...). Use it when the existing blocks cannot do it. An engineer that only sees your text does the work in a few minutes, and it goes live by itself if every check passes.',
     inputSchema: {
       type: 'object', required: ['request'],
       properties: { request: { type: 'string', description: 'Complete brief in English: what to build, which data (tables and columns), how it should look and where it appears. No personal details.' } },

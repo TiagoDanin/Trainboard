@@ -12,6 +12,8 @@ Everything here works with the fictional athlete (`yarn demo`, then `yarn start:
 | "Put my workouts for this week in Hevy." | A card with each routine, its sets and loads. **Needs Hevy connected** |
 | "Create a block with my week streak." | The coach briefs the engineer; the change is tested and goes live. **Needs a Sprite** |
 
+| "Connect my Oura." | The engineer writes a connector and a card for it appears in Sources. **Needs a Sprite**, and an account in the service to import from |
+
 ## What it looks like
 
 ![Today](docs/images/today.png)

@@ -9,7 +9,7 @@ Deadline: Friday, January 1, 2027, before midnight PST. One entry per person. Ru
 - [ ] Built during Hack-mas (December 26 to January 1). A first prototype dates from December 24: ask customer-success@email.fly.io whether it qualifies
 - [ ] The live Sprite runs the version of this repository
 - [ ] Repository public, or judges invited
-- [ ] Demo video, from [video/shotlist.md](../video/shotlist.md)
+- [ ] Demo video uploaded (the project is in `video/`, outside git)
 - [ ] Post on X, Bluesky, LinkedIn or Reddit with the demo, tagging @flydotio
 - [ ] Form sent: link to the code, link to the demo, short description
 

@@ -116,10 +116,10 @@ function App() {
 
   useEffect(() => {
     loadState().catch(fail);
-    const strava = new URLSearchParams(location.search).get('strava');
-    if (strava) {
+    const connected = new URLSearchParams(location.search).get('connected');
+    if (connected) {
       history.replaceState(null, '', location.pathname + location.hash);
-      if (strava === 'error') setError('Strava was not connected. Check the app details in Sources and authorize again.');
+      if (connected === 'error') setError('The source was not connected. Check its details below and authorize again.');
     }
     const onHash = () => setHash(readHash());
     addEventListener('hashchange', onHash);

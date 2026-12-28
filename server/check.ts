@@ -9,4 +9,6 @@ for (const [type, { build }] of Object.entries(CATALOG)) {
   const block = build({ type, size: 'wide', title: 'Title', text: 'Text', items: [{ name: 'a', value: 'b' }] });
   if (!block.label || !block.viz) throw new Error(`Block ${type} has no label or viz.`);
 }
+// Importing it loads every connector and refuses the malformed ones. Their services are not called: the check has no keys.
+await import('./connectors.ts');
 console.log('ok');

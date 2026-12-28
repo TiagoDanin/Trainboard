@@ -82,11 +82,11 @@ export async function converse(run: Run) {
   const messages: { role: string; content: object[] }[] = [{ role: 'user', content: run.content }];
   const toolConfig = { tools: run.tools.map(({ name, description, inputSchema }) => ({ toolSpec: { name, description, inputSchema: { json: inputSchema } } })) };
   let options = OPTIONS[run.model];
+  let again = false;
   for (let turn = 0; turn < run.maxTurns; turn++) {
     const stream = await send(run.endpoint, run.model, { system: [{ text: run.system }], messages, toolConfig, inferenceConfig: { maxTokens: run.maxTokens, temperature: 0 }, ...options }, run.signal);
     options = OPTIONS[run.model];
     let text = '';
-    let cut = false;
     const calls: Call[] = [];
     for await (const { type, data } of events(stream)) {
       if (type.endsWith('Exception')) throw new BedrockError(type.startsWith('throttling') ? 429 : 500, data.message ?? type);
@@ -94,11 +94,11 @@ export async function converse(run: Run) {
         calls.push({ id: data.start.toolUse.toolUseId, name: data.start.toolUse.name, json: '' });
         run.onTool?.(data.start.toolUse.name);
       } else if (data.delta?.text) { text += data.delta.text; run.onText?.(data.delta.text); }
-      else if (data.delta?.toolUse) calls.at(-1)!.json += data.delta.toolUse.input;
-      else if (type === 'messageStop') cut = data.stopReason === 'max_tokens';
-    }
-    // The reasoning can go in circles until the limit. The same turn without it always gets somewhere.
-    if (cut && !calls.length && !text.trim()) { options = {}; continue; }
+      else if (data.delta?.toolUse) calls.at(-1)!.json += data.delta.toolUse.input;    }
+    // The reasoning can go in circles until the limit, or end with nothing after it. The same turn is asked once more without it.
+    const empty = !calls.length && !text.trim();
+    if (empty && !again) { again = true; options = {}; continue; }
+    again = false;
     if (!calls.length) return text.trim();
 
     const asked: object[] = text.trim() ? [{ text }] : [];

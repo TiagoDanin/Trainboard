@@ -46,7 +46,7 @@ The first time, the script stops at the restart because the service does not exi
 
 ```bash
 fly sprites exec -o ORG -s trainboard -- bash -lc 'cd ~/app && sprite-env services create http --dir ~/app --http-port 8080 --restart always \
-  --env TRAINBOARD_DATA=/home/sprite/data --env TRAINBOARD_EVOLVE=1 -- $(which node) --disable-warning=ExperimentalWarning server/main.ts'
+  --env TRAINBOARD_DATA=/home/sprite/data --env TRAINBOARD_EVOLVE=1 -- $(node -p process.execPath) --disable-warning=ExperimentalWarning server/main.ts'
 fly sprites config update -o ORG trainboard --url-auth public
 fly sprites url -o ORG -s trainboard
 ```
@@ -67,8 +67,12 @@ The app finds the connector by itself in up to a minute. To use other models, ch
 In the app, open Sources:
 
 - **Hevy:** the key is in Hevy, Settings, Developer.
-- **Strava:** create an app at strava.com/settings/api, with the address of the Sprite (without `https://`) as the callback domain. Read the [note about the Strava policy](limits-and-lessons.md#strava-and-ai) first.
+- **Garmin:** in Garmin Connect on the web, in English and with metric units, Activities, All Activities, Export CSV.
+- **Apple Health:** in the Health app, your photo, Export All Health Data. Send the whole .zip.
 - **Samsung Health:** in the phone app, Settings, Download personal data. Send the whole .zip.
+- **Anything else:** ask the coach, for example "Connect my Oura". When it is live, the new card says where to get the key. For a login, create an app in the service with the callback address that the card shows. Read the [note about terms](limits-and-lessons.md#other-services-and-ai) first.
+
+`scripts/deploy.sh` replaces the code on the Sprite, including connectors the coach wrote there. It stops and tells you when there are any.
 
 ## Variables
 

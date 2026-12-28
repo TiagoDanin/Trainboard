@@ -12,9 +12,15 @@ export type Message = { id: number; role: 'athlete' | 'coach'; body: string; pho
 export type RecordProposal = { id: number; kind: 'measurement' | 'day' | 'activity'; data: RecordData };
 export type RoutinesProposal = { id: number; kind: 'routines'; data: RoutinesData };
 export type Proposal = RecordProposal | RoutinesProposal;
-type Source = { connected?: boolean; app?: boolean; until?: string | null };
+type Source = { connected?: boolean; until?: string | null };
+/** A source the coach added: a file in server/connectors/. */
+export type Connector = {
+  id: string; name: string; help: string; kind: 'key' | 'oauth' | 'file'; accept?: string; fields: { name: string; label: string; hidden?: boolean }[];
+  connected: boolean; filled: boolean; synced: string | null;
+};
 export type State = {
-  sources: Record<'hevy' | 'strava' | 'samsung' | 'scale' | 'bedrock', Source>;
+  sources: Record<'hevy' | 'samsung' | 'apple' | 'scale' | 'bedrock', Source>;
+  connectors: Connector[];
   messages: Message[];
   proposals: Proposal[];
   pages: Page[];

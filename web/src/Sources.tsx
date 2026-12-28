@@ -48,7 +48,7 @@ const read = (form: HTMLFormElement, name: string) => String(new FormData(form).
 
 export function Sources({ state, onPhoto, onChange, onSignOut }: { state: State; onPhoto: () => void; onChange: () => Promise<void>; onSignOut: () => void }) {
   const [problem, setProblem] = useState('');
-  const { hevy, strava, samsung, scale, bedrock } = state.sources;
+  const { hevy, samsung, apple, scale, bedrock } = state.sources;
   const { evolution } = state;
   const custom = state.pages.filter((p) => !p.builtin);
   const send = async (path: string, body: unknown) => {
@@ -71,21 +71,16 @@ export function Sources({ state, onPhoto, onChange, onSignOut }: { state: State;
           <Field name="key" label={hevy.connected ? 'Replace the key (optional)' : 'API key'} hidden required={!hevy.connected} />
         </Source>
         <Source
-          title="Strava" status={until(strava.until)} action={strava.connected ? 'Sync now' : 'Authorize on Strava'}
-          help={strava.connected ? 'Runs, canoeing and rides.' : <>Runs, canoeing and rides. Create an app at <a href="https://www.strava.com/settings/api" target="_blank" rel="noreferrer">strava.com/settings/api</a> with the callback domain <b>{location.hostname}</b>.</>}
-          onSend={async (f) => {
-            const { authorize, summary } = await post<{ authorize?: string; summary?: string }>('/api/sources/strava', { id: read(f, 'id'), secret: read(f, 'secret') });
-            if (authorize) return void location.assign(authorize);
-            await onChange();
-            return summary;
-          }}
-        >
-          {!strava.connected && <><Field name="id" label="Client ID" required={!strava.app} /><Field name="secret" label="Client Secret" hidden required={!strava.app} /></>}
-        </Source>
-        <Source
           title="Samsung Health" status={until(samsung.until)} action="Send backup"
           help="Sleep, steps, heart rate, water and volleyball. In the app: Settings, Download personal data. Send the whole .zip."
           onSend={(f) => send('/api/sources/samsung', new FormData(f).get('zip'))}
+        >
+          <label className="field"><span>.zip file</span><input name="zip" type="file" accept=".zip,application/zip" required /></label>
+        </Source>
+        <Source
+          title="Apple Health" status={until(apple.until)} action="Send export"
+          help="Sleep, steps, heart rate, water, weight and workouts. In the Health app: your photo, Export All Health Data. Send the whole .zip."
+          onSend={(f) => send('/api/sources/apple', new FormData(f).get('zip'))}
         >
           <label className="field"><span>.zip file</span><input name="zip" type="file" accept=".zip,application/zip" required /></label>
         </Source>
@@ -94,6 +89,30 @@ export function Sources({ state, onPhoto, onChange, onSignOut }: { state: State;
           <p>Send the photo in the chat. The coach reads the numbers and you check them before saving.</p>
           <button type="button" className="button" onClick={onPhoto}>Send scale photo</button>
         </section>
+        {state.connectors.map((c) => (
+          <Source
+            key={c.id} title={c.name} status={c.synced ? `Synced ${longDate(c.synced)}` : 'No data'}
+            action={c.kind === 'file' ? 'Import file' : c.connected ? 'Sync now' : c.kind === 'oauth' ? `Authorize on ${c.name}` : 'Connect and import'}
+            help={<>{c.help}{c.kind === 'oauth' && !c.connected && <> The callback address is <b>{location.origin}/api/connectors/callback</b>.</>}</>}
+            onSend={async (f) => {
+              const file = new FormData(f).get('file');
+              const values = file instanceof File ? { text: await file.text() } : Object.fromEntries(c.fields.map(({ name }) => [name, read(f, name)]));
+              const { authorize, summary } = await post<{ authorize?: string; summary?: string }>('/api/connectors', { source: c.id, values });
+              if (authorize) return void location.assign(authorize);
+              await onChange();
+              return summary;
+            }}
+          >
+            {c.kind === 'file' && <label className="field"><span>Exported file</span><input name="file" type="file" accept={c.accept} required /></label>}
+            {!c.connected && c.fields.map((field) => <Field key={field.name} {...field} required={!c.filled} />)}
+          </Source>
+        ))}
+        {evolution.enabled && (
+          <section className="glass source">
+            <header><h2>Another source</h2><span>Ask the coach</span></header>
+            <p>Oura, Whoop, Intervals.icu or another app you use. Say “Connect my Oura”: the coach writes the connector, tests it, and it shows up here. The service needs an API or a file you can export.</p>
+          </section>
+        )}
         <section className="glass source">
           <header><h2>Amazon Bedrock</h2><span>{bedrock.connected ? 'Connected' : 'Not connected'}</span></header>
           <p>

@@ -12,7 +12,7 @@ const { hashPassword } = await import('./auth.ts');
 
 const vault = openVault();
 // The demo never carries a key, so finding one means this is somebody's real folder.
-if (vault.get('hevy') || vault.get('strava_refresh')) throw new Error(`${DATA_DIR} has real accounts connected. Use another folder.`);
+if (vault.get('hevy')) throw new Error(`${DATA_DIR} has real accounts connected. Use another folder.`);
 if (one("SELECT 1 FROM sets WHERE source <> 'demo' LIMIT 1") || one("SELECT 1 FROM activities WHERE source <> 'demo' LIMIT 1")) throw new Error(`${DATA_DIR} has real data. Use another folder.`);
 
 // Same numbers on every run, so screenshots only change when the app does.

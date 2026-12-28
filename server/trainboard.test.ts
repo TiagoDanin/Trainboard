@@ -10,8 +10,10 @@ const dir = mkdtempSync(join(tmpdir(), 'trainboard-'));
 process.env.TRAINBOARD_DATA = dir;
 writeFileSync(join(dir, 'athlete.json'), JSON.stringify({ utcOffset: -3, since: '2026-05-23', perDumbbellUntil: { 'incline-bench-press-dumbbell': '2026-10-03' } }));
 const { all, one, openVault, run } = await import('./db.ts');
-const { saveHevy, saveStrava } = await import('./sources.ts');
+const { saveHevy } = await import('./sources.ts');
+const { connectorStatus, CONNECTORS, finishLogin, saveFound, sync } = await import('./connectors.ts');
 const { importSamsung } = await import('./samsung.ts');
+const { appleReader, importApple } = await import('./apple.ts');
 const { buildScreen, deletePage, listPages, saveLayout, savePage, validateBlocks } = await import('./blocks.ts');
 const { converse, MODEL } = await import('./bedrock.ts');
 const { recentLifts, situation } = await import('./coach.ts');
@@ -111,14 +113,55 @@ test('hevy import is local time, idempotent and keeps cardio out of the sets', (
   assert.equal(all('SELECT * FROM activities').length, 2);
 });
 
-test('strava wins over the same run in hevy and skips mirrored gym sessions', () => {
-  const base = { name: 'x', distance: 2660, moving_time: 1397 };
-  saveStrava([
-    { ...base, id: 1, sport_type: 'Run', start_local: '2026-09-04T22:40:00' },
-    { ...base, id: 2, sport_type: 'WeightTraining', start_local: '2026-09-04T22:30:00' },
-  ]);
-  assert.deepEqual(all("SELECT source FROM activities WHERE sport = 'run'").map((r) => r.source), ['strava']);
-  assert.equal(one("SELECT count(*) n FROM activities WHERE source = 'strava'")!.n, 1);
+test('a connector wins over the same run in hevy, drops the mirrored gym session and keeps what it knew', () => {
+  const activities = [
+    { id: '1', date: '2026-09-04', time: '22:40', sport: 'run', km: 2.66, seconds: 1397, avg_hr: 150 },
+    { id: '2', date: '2026-09-04', time: '22:30', sport: 'strength', seconds: 3000 },
+    { id: '3', date: '2020-01-01', time: '10:00', sport: 'run', km: 5 },
+  ];
+  saveFound('watch', { activities, days: [{ date: '2026-09-04', steps: 9000 }] });
+  saveFound('watch', { activities: [{ id: '1', date: '2026-09-04', time: '22:40', sport: 'run', km: 2.7 }], days: [{ date: '2026-09-04', sleep_min: 400 }] });
+  assert.deepEqual(all("SELECT source, km, avg_hr FROM activities WHERE sport = 'run'").map((r) => ({ ...r })), [{ source: 'watch', km: 2.7, avg_hr: 150 }]);
+  assert.equal(one("SELECT count(*) n FROM activities WHERE source = 'watch'")!.n, 1);
+  assert.deepEqual({ ...one("SELECT steps, sleep_min FROM days WHERE date = '2026-09-04'") }, { steps: 9000, sleep_min: 400 });
+  run("DELETE FROM days WHERE source = 'watch'");
+});
+
+test('connectors: key, login with a signed state, and file', async () => {
+  const vault = openVault();
+  const calls: string[] = [];
+  const service = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    calls.push(new URLSearchParams(body).get('grant_type')!);
+    res.end(JSON.stringify({ access_token: 'access', refresh_token: 'next' }));
+  }).listen(0);
+  await new Promise((r) => service.once('listening', r));
+  const found = (steps: number) => ({ days: [{ date: '2026-09-10', steps }] });
+  const base = { name: 'Test', help: 'x' };
+  CONNECTORS.a = { ...base, kind: 'key', fields: [{ name: 'token', label: 'Token' }], load: async ({ token }) => found(token.length) };
+  CONNECTORS.b = {
+    ...base, kind: 'oauth', authorizeUrl: 'https://example.com/login', tokenUrl: `http://127.0.0.1:${(service.address() as { port: number }).port}`, scope: 'read',
+    load: async (token) => { assert.equal(token, 'access'); return found(2); },
+  };
+  CONNECTORS.c = { ...base, kind: 'file', accept: '.csv', parse: (text) => found(Number(text)) };
+  await assert.rejects(sync(vault, 'a', {}, 'https://x'), /Fill in the Token/);
+  await assert.rejects(sync(vault, 'constructor', {}, 'https://x'), /does not exist/);
+  assert.equal((await sync(vault, 'a', { token: 'abcd' }, 'https://x')).summary, '1 days');
+  const { authorize } = await sync(vault, 'b', { id: '1', secret: 's' }, 'https://x');
+  const url = new URL(authorize!);
+  assert.equal(url.searchParams.get('redirect_uri'), 'https://x/api/connectors/callback');
+  await assert.rejects(finishLogin(vault, new URLSearchParams({ code: 'c', state: createToken(vault, 'session') }), 'https://x'), /not completed/);
+  await finishLogin(vault, new URLSearchParams({ code: 'c', state: url.searchParams.get('state')! }), 'https://x');
+  assert.equal((await sync(vault, 'b', {}, 'https://x')).summary, '1 days');
+  assert.deepEqual(calls, ['authorization_code', 'refresh_token']);
+  assert.equal(vault.get('b_refresh'), 'next');
+  assert.equal((await sync(vault, 'c', { text: '7' }, 'https://x')).summary, '1 days');
+  assert.equal(one("SELECT steps FROM days WHERE date = '2026-09-10'")!.steps, 7);
+  assert.ok(!JSON.stringify(connectorStatus(vault)).includes('abcd'));
+  service.close();
+  for (const id of ['a', 'b', 'c']) delete CONNECTORS[id];
+  run("DELETE FROM days WHERE date = '2026-09-10'");
 });
 
 test('samsung zip: metadata line, UTC, naps, double step counters and overlap with the gym', async () => {
@@ -138,6 +181,45 @@ test('samsung zip: metadata line, UTC, naps, double step counters and overlap wi
   assert.deepEqual(all("SELECT date, time, sport FROM activities WHERE source = 'samsung'").map((r) => ({ ...r })), [{ date: '2026-09-09', time: '19:00', sport: 'volleyball' }]);
   writeFileSync(join(dir, 'bad.zip'), 'not a zip');
   await assert.rejects(importSamsung(join(dir, 'bad.zip')), /zip/);
+});
+
+test('apple health zip: two devices, a night across midnight, units, and tags cut in half', async () => {
+  const record = (type: string, unit: string, value: string, start: string, end = start, source = 'Watch') =>
+    `<Record type="HK${type}" sourceName="${source}" unit="${unit}" startDate="2026-11-${start} -0300" endDate="2026-11-${end} -0300" value="${value}"/>`;
+  const sleep = (value: string, start: string, end: string) => record('CategoryTypeIdentifierSleepAnalysis', '', `HKCategoryValueSleepAnalysis${value}`, start, end);
+  const xml = `<HealthData>${[
+    record('QuantityTypeIdentifierStepCount', 'count', '3000', '10 08:00:00'), record('QuantityTypeIdentifierStepCount', 'count', '4000', '10 18:00:00'),
+    record('QuantityTypeIdentifierStepCount', 'count', '5000', '10 12:00:00', undefined, 'iPhone'),
+    sleep('AsleepCore', '09 22:30:00', '09 23:30:00'), sleep('Awake', '09 23:30:00', '10 00:00:00'), sleep('AsleepDeep', '10 00:00:00', '10 05:00:00'),
+    record('QuantityTypeIdentifierRestingHeartRate', 'count/min', '55', '10 07:00:00'),
+    record('QuantityTypeIdentifierBodyMass', 'lb', '176.37', '10 07:00:00'), record('QuantityTypeIdentifierBodyFatPercentage', '%', '0.215', '10 07:00:00'),
+  ].join('\n')}
+    <Workout workoutActivityType="HKWorkoutActivityTypeRunning" duration="30" durationUnit="min" startDate="2026-11-11 07:00:00 -0300" endDate="2026-11-11 07:30:00 -0300">
+      <WorkoutStatistics type="HKQuantityTypeIdentifierDistanceWalkingRunning" sum="3.1069" unit="mi"/><WorkoutStatistics type="HKQuantityTypeIdentifierHeartRate" average="151" unit="count/min"/></Workout>
+    <Workout workoutActivityType="HKWorkoutActivityTypeWalking" duration="5" durationUnit="min" startDate="2026-11-11 09:00:00 -0300" endDate="2026-11-11 09:05:00 -0300"/></HealthData>`;
+  writeFileSync(join(dir, 'a.zip'), zipSync({ 'apple_health_export/exportação.xml': strToU8(xml), 'apple_health_export/export_cda.xml': strToU8('<x/>') }));
+  assert.equal(await importApple(join(dir, 'a.zip')), '1 activities, 1 days, 1 measurements');
+  assert.deepEqual({ ...one("SELECT steps, sleep_min, resting_hr FROM days WHERE date = '2026-11-10'") }, { steps: 7000, sleep_min: 360, resting_hr: 55 });
+  assert.deepEqual({ ...one("SELECT weight_kg, fat_pct FROM measurements WHERE source = 'apple'") }, { weight_kg: 80, fat_pct: 21.5 });
+  const { km, seconds, avg_hr } = one("SELECT km, seconds, avg_hr FROM activities WHERE source = 'apple'")!;
+  assert.deepEqual([Math.round((km as number) * 100) / 100, seconds, avg_hr], [5, 1800, 151]);
+  const reader = appleReader();
+  for (const c of xml) reader.push(c);
+  assert.equal(reader.done().days!.find((d) => d.date === '2026-11-10')!.steps, 7000);
+  await assert.rejects(importApple(join(dir, 'bad.zip')), /zip/);
+});
+
+test('garmin csv: names, units and empty cells; the same run in apple health counts once', async () => {
+  const csv = 'Activity Type,Date,Favorite,Title,Distance,Calories,Time,Avg HR\n'
+    + 'Running,2026-11-11 07:01:00,false,"Morning, easy",5.02,"1,310",00:30:05,150\nPool Swim,2026-11-12 07:00:00,false,Swim,"1,500",--,00:40:00.6,--\n';
+  assert.equal((await sync(openVault(), 'garmin', { text: csv }, 'https://x')).summary, '2 activities');
+  assert.deepEqual(all("SELECT sport, title, km, seconds, kcal, avg_hr FROM activities WHERE source = 'garmin' ORDER BY date").map((r) => ({ ...r })), [
+    { sport: 'run', title: 'Morning, easy', km: 5.02, seconds: 1805, kcal: 1310, avg_hr: 150 }, { sport: 'other', title: 'Swim', km: 1.5, seconds: 2401, kcal: null, avg_hr: null },
+  ]);
+  assert.equal(one("SELECT count(*) n FROM activities WHERE source = 'apple'")!.n, 0);
+  await assert.rejects(sync(openVault(), 'garmin', { text: 'a,b\n1,2' }, 'https://x'), /not the CSV/);
+  run("DELETE FROM activities WHERE source = 'garmin'");
+  run("DELETE FROM measurements WHERE source = 'apple'");
 });
 
 test('layout validation rejects unknown blocks, unknown exercises, too many side blocks and overflow', () => {
@@ -210,7 +292,7 @@ test('sessions: password, purpose, expiry and tampering', () => {
   assert.ok(!checkPassword('wrong', vault.get('password')!));
   const token = createToken(vault, 'session');
   assert.ok(checkToken(vault, 'session', token));
-  assert.ok(!checkToken(vault, 'strava', token));
+  assert.ok(!checkToken(vault, 'connect-a', token));
   assert.ok(!checkToken(vault, 'session', token.replace(/\.\d+\./, '.9999999999999.')));
   assert.ok(!checkToken(vault, 'session', createToken(vault, 'session', -1)));
   vault.set('password', hashPassword('new'));
@@ -249,7 +331,7 @@ test('bedrock: runs the tools, reports their errors and returns the last text', 
     frame('contentBlockStart', { start: { toolUse: { toolUseId: id, name } } }), ...json.map((input) => frame('contentBlockDelta', { delta: { toolUse: { input } } })),
   ];
   const turns = [
-    [frame('messageStop', { stopReason: 'max_tokens' })], // only reasoning: the turn is asked again
+    [frame('messageStop', { stopReason: 'end_turn' })], // only reasoning: the turn is asked again
     [frame('contentBlockDelta', { delta: { text: 'Let me check.' } }), ...use('a', 'add', '{"x":', '2}'), ...use('b', 'add', '{"x":'), ...use('c', 'nope', '{}')],
     [frame('contentBlockDelta', { delta: { text: 'It is ' } }), frame('contentBlockDelta', { delta: { text: '3 é.' } })],
   ];

@@ -199,7 +199,7 @@ function Gauge({ viz, value, unit }: { viz: Viz<'gauge'>; value?: string; unit?:
   );
 }
 
-const ACTIONS: Record<SourceName, string> = { hevy: 'Connect Hevy', strava: 'Connect Strava', samsung: 'Send watch backup', photo: 'Send scale photo' };
+const ACTIONS: Record<SourceName, string> = { hevy: 'Connect Hevy', cardio: 'Add a source', samsung: 'Send watch backup', photo: 'Send scale photo' };
 export type OnSource = (source: SourceName) => void;
 
 export function Card({ block, name, order, onSource }: { block: Block; name: string; order: number; onSource: OnSource }) {

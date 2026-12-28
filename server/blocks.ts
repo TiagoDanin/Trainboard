@@ -9,7 +9,7 @@ const GOAL = ATHLETE.goal;
 export type Size = 'small' | 'wide' | 'tall' | 'large' | 'side';
 export type Point = { label: string; v: number; tip: string };
 type Ref = { v: number; label: string };
-export type SourceName = 'hevy' | 'strava' | 'samsung' | 'photo';
+export type SourceName = 'hevy' | 'cardio' | 'samsung' | 'photo';
 export type Viz =
   | { k: 'days'; days: { label: string; sports: string[]; tip: string; when: 'past' | 'today' | 'ahead' }[] }
   | { k: 'heat'; days: { sports: number; tip: string }[] }
@@ -186,7 +186,7 @@ function records({ days = 30, size }: BlockRequest): Content {
 function distance({ sport = 'run', size }: BlockRequest): Content {
   const name = sportName(sport);
   const rows = all('SELECT date, sum(km) km FROM activities WHERE sport = ? AND km > 0 GROUP BY date ORDER BY date DESC LIMIT ?', sport, size === 'small' ? 7 : 12).reverse();
-  if (!rows.length) return empty(name, 'strava', 'No distance recorded');
+  if (!rows.length) return empty(name, 'cardio','No distance recorded');
   const last = rows.at(-1)!;
   const best = Math.max(...rows.map((r) => r.km as number));
   return {
@@ -202,7 +202,7 @@ const runs = () => all(`SELECT date, km, seconds / km pace, temp_c FROM activiti
 
 function runningPace(): Content {
   const rows = runs();
-  if (!rows.length) return empty('Running pace', 'strava', 'No run recorded');
+  if (!rows.length) return empty('Running pace', 'cardio','No run recorded');
   const last = rows.at(-1)!;
   const temp = (r: Row) => (r.temp_c === null ? '' : `, ${fmt(r.temp_c as number, 0)} °C`);
   return {
@@ -219,7 +219,7 @@ function activities({ days = 28 }: BlockRequest): Content {
   const total: Record<string, number> = {};
   for (const sports of trainedDays(addDays(today(), 1 - days), today()).values()) for (const s of sports) total[s] = (total[s] ?? 0) + 1;
   const order = Object.entries(total).sort((a, b) => b[1] - a[1]);
-  if (!order.length) return empty('Activity mix', 'strava', `No training in the last ${days} days`);
+  if (!order.length) return empty('Activity mix', 'cardio',`No training in the last ${days} days`);
   return { label: 'Activity mix', meta: `${days} days`, detail: 'Days with each activity', viz: { k: 'ticks', items: order.slice(0, 6).map(([s, v]) => ({ name: sportName(s), v, sport: s })) } };
 }
 

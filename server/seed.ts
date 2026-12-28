@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { hashPassword } from './auth.ts';
 import { DATA_DIR, db, one, openVault, transaction } from './db.ts';
 import { exerciseKey, realLoad, sportOf } from './exercises.ts';
-import { dedupe, saveHevy, saveStrava } from './sources.ts';
+import { dedupe, saveHevy } from './sources.ts';
 import { clockToSeconds, csvObjects, num } from './util.ts';
 
 const dir = resolve(process.argv[2] ?? join(DATA_DIR, 'seed'));
@@ -17,7 +17,7 @@ transaction(() => {
   const activity = db.prepare(
     'INSERT OR IGNORE INTO activities (date, time, sport, title, km, seconds, kcal, temp_c, avg_hr, source, ext_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)');
   csvObjects(read('atividades.csv')).forEach((r, i) => {
-    const source = r.fonte === 'strava-mcp' ? 'strava' : r.fonte;
+    const source = r.fonte;
     const sport = sportOf(r.modalidade) ?? 'other';
     activity.run(r.data, r.hora || '00:00', sport, r.titulo || null, num(r.distancia_km), clockToSeconds(r.tempo_mov), num(r.kcal),
       num(r.temp_c), num(r.fc_med), source, r.id_externo || (source === 'samsung' ? `${r.data}|${r.hora}|${sport}` : `csv:${i}`));
@@ -41,13 +41,6 @@ transaction(() => {
 });
 
 if (read('hevy.json')) console.log('hevy', saveHevy(JSON.parse(read('hevy.json'))));
-if (read('strava.json')) {
-  type McpActivity = { id: string; name: string; sport_type: string; start_local: string;
-    summary: { distance: number; moving_time: number; total_calories?: number }; weather?: { temperature?: number } };
-  console.log('strava', saveStrava((JSON.parse(read('strava.json')) as McpActivity[]).map((a) => ({
-    ...a, distance: a.summary.distance, moving_time: a.summary.moving_time, kcal: a.summary.total_calories, temp_c: a.weather?.temperature,
-  }))));
-}
 transaction(dedupe);
 
 const vault = openVault();

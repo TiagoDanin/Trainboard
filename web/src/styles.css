@@ -319,7 +319,7 @@ i[data-level='3'] { background: var(--accent); }
 .source > :nth-last-child(1 of .button) { margin-top: auto; }
 .source header { display: flex; justify-content: space-between; align-items: baseline; gap: var(--s3); }
 .source header span { font-size: var(--t-small); color: var(--ink-2); }
-.source > p { color: var(--ink-2); }
+.source > p { color: var(--ink-2); overflow-wrap: anywhere; }
 .source > p.error { color: var(--error); }
 .source > p.success { color: var(--success); }
 .source > .button { align-self: flex-start; }

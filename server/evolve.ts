@@ -3,7 +3,7 @@
 import { spawn } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { bedrock, converse, ENGINEER_MODEL } from './bedrock.ts';
+import { bedrock, converse, ENGINEER_MODEL, type Tool } from './bedrock.ts';
 import { all, DATA_DIR, db, one, run } from './db.ts';
 import { engineerTools } from './engineer.ts';
 import { UserError } from './util.ts';
@@ -21,7 +21,7 @@ const CHECK_PORT = 8099;
 export const PARTS = ['server', 'web', 'dist'];
 const CONFIG = ['package.json', 'tsconfig.json', 'vite.config.ts', 'README.md'];
 /** The login, the engineer and the checks stay as they are, so a change can never remove its own safety net. */
-export const LOCKED = ['server/auth.ts', 'server/bedrock.ts', 'server/engineer.ts', 'server/evolve.ts','server/check.ts', 'server/routines.ts', 'server/trainboard.test.ts'];
+export const LOCKED = ['server/auth.ts', 'server/bedrock.ts', 'server/connectors.ts', 'server/engineer.ts', 'server/evolve.ts','server/check.ts', 'server/routines.ts', 'server/trainboard.test.ts'];
 
 const TASK = `You maintain Trainboard, a fitness dashboard (React 19 + Vite in web/, plain Node + SQLite in server/, TypeScript run natively by Node). You are in a working copy of its source. Make the change requested below and nothing else.
 
@@ -29,11 +29,12 @@ RULES
 - Read README.md and the files you will touch first. Follow the existing patterns, and prefer the smallest change that fully does the job.
 - Interface text in English. Colours, fonts and spacing only through the tokens in web/src/styles.css.
 - A new widget needs: a builder in server/blocks.ts (CATALOG) that computes every number from the database, and, only if no existing viz fits, a new viz kind in web/src/Blocks.tsx. It must render with an empty database and never invent data.
+- A new data source is one new file, server/connectors/<service>.ts, with \`import type { Connector } from '../connectors.ts'\` and a default export of that type. Read server/connectors.ts and the example server/connectors/garmin.ts first: the form, the login, the keys, saving and the card in Sources already exist, so nothing else changes. server/connectors/apis.md has verified addresses, scopes and fields of some services: use them as written, and use what the request says about the API. Pick the kind the service really offers to one person: 'oauth' when it has OAuth apps with a Client ID and Secret, whatever the request says about pasting a token, because those tokens expire in hours; 'key' only for a personal key that does not expire; 'file' when there is no public API but the service exports CSV, JSON or XML. Follow its official API: the real addresses, every page of results, units converted to km, seconds, kg and minutes. Always send the start and end dates when the API takes them, from \`since\` to tomorrow: without them many answer with one day only. When the API splits a summary from its details, read the endpoint that has the value, for example the sleep periods for the minutes slept and not the daily score. Dates and times are what the athlete's clock showed: take the field the API calls local, or cut the text of a timestamp that carries its offset, and never pass them through Date or toISOString. Map the exact sport names of the API, all that fit, to a key of SPORTS in server/exercises.ts: walks and hikes to 'walk', kayak and outdoor rowing to 'canoe', gym sessions to 'strength', and what has no match, like swimming, to 'other'. A value the service did not send is null, never 0, and num() of server/util.ts gives that. Leave out a field when you are not sure the API has it. A refused request throws an Error with the status. help says, in one or two sentences, what it brings and where the athlete finds the key, creates the app or exports the file.
 - It must work at phone width and on every page. Keep it accessible (labels, contrast, reduced motion).
-- No new dependencies and no network calls. Do not read or write anything outside this folder, and never touch credentials.
+- No new dependencies. No network calls, except in a file of server/connectors/, and there only to the official API of the service in the request. Do not read or write anything outside this folder, and never touch credentials.
 - These files are locked and any edit to them is thrown away: ${LOCKED.join(', ')}, and the config files in the root.
 - Only additive schema changes: new tables with CREATE TABLE IF NOT EXISTS. Never delete or rewrite the athlete's data.
-- You only have the file tools: list_files, search, read_file, edit_file, create_file. Make the change with them, do not describe it. The type check, build, tests and a boot test run after you finish.
+- You only have these tools: list_files, search, read_file, edit_file, create_file, type_check. Make the change with them, do not describe it. Run type_check after the last edit and fix what it finds. The build, tests and a boot test run after you finish.
 
 When done, answer with one or two plain sentences, up to 40 words, telling the athlete what changed and where to see it.`;
 
@@ -66,13 +67,21 @@ function prepare() {
   symlinkSync(join(APP, 'node_modules'), join(WORK, 'node_modules'), 'junction');
 }
 
+const node = (args: string[], timeout = 2 * MINUTE) => command(process.execPath, args, { cwd: WORK, timeout });
+const typeCheck = () => node(['node_modules/typescript/bin/tsc', '--noEmit']);
+/** Without it, each type error would only show up in the final check and cost a whole attempt. */
+const TYPE_CHECK: Tool = {
+  name: 'type_check', description: 'Runs the TypeScript compiler on the whole source and returns its errors.', inputSchema: { type: 'object', properties: {} },
+  call: async () => { const { ok, out } = await typeCheck(); return ok ? 'No type errors.' : out.slice(0, 6000); },
+};
+
 /** Returns the summary for the athlete and whether any file was changed. */
 async function write(request: string, problem: string) {
   const endpoint = await bedrock();
   if (!endpoint) throw new Error('no access to Bedrock');
   let edited = false;
   const summary = await converse({
-    endpoint, model: ENGINEER_MODEL, system: TASK, maxTurns: 80, maxTokens: 8000, tools: engineerTools(WORK, LOCKED), signal: AbortSignal.timeout(15 * MINUTE),
+    endpoint, model: ENGINEER_MODEL, system: TASK, maxTurns: 80, maxTokens: 8000, tools: [...engineerTools(WORK, LOCKED), TYPE_CHECK], signal: AbortSignal.timeout(15 * MINUTE),
     content: [{ text: `REQUEST\n${request}${problem ? `\n\nYour previous attempt is already in this folder but failed a check. Fix it:\n${problem.slice(-6000)}` : ''}` }],
     onResult(name) { edited ||= name === 'edit_file' || name === 'create_file'; },
   });
@@ -101,10 +110,9 @@ async function boots(): Promise<Result> {
 async function check(): Promise<Result> {
   copyParts(APP, WORK, CONFIG);
   for (const file of LOCKED) cpSync(join(APP, file), join(WORK, file));
-  const node = (args: string[], timeout = 2 * MINUTE) => command(process.execPath, args, { cwd: WORK, timeout });
   const tests = readdirSync(join(WORK, 'server')).filter((f) => f.endsWith('.test.ts')).map((f) => `server/${f}`);
   const results = await Promise.all([
-    node(['node_modules/typescript/bin/tsc', '--noEmit']), node(['node_modules/vite/bin/vite.js', 'build']), node(['--test', ...tests]),
+    typeCheck(), node(['node_modules/vite/bin/vite.js', 'build']), node(['--test', ...tests]),
   ]);
   return results.find((r) => !r.ok) ?? boots();
 }
@@ -124,7 +132,7 @@ async function evolve(id: number, request: string) {
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
       status(id, 'working');
       const written = await write(request, problem);
-      if (!written.edited || !written.summary) { problem = problem || 'You finished without changing any file. Make the change with edit_file or create_file.'; continue; }
+      if (!written.edited || !written.summary) { console.error('evolve', id, 'no edit:', written.summary); problem = problem || 'You finished without changing any file. Make the change with edit_file or create_file.'; continue; }
       status(id, 'checking');
       const checked = await check();
       if (!checked.ok) { problem = checked.out; continue; }

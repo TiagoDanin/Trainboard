@@ -23,6 +23,10 @@ yarn demo && yarn start:demo
 
 A change to the interface is done after you look at it at 390, 1440 and 2560 pixels wide.
 
+## Add a source
+
+Write `server/connectors/<service>.ts` with a default export of type `Connector`; `garmin.ts` is the example. The form, the login, the keys and the saving are in `server/connectors.ts`. Strava stays out of the repository because its API policy does not allow AI applications.
+
 ## Add a block
 
 1. Write a builder in `server/blocks.ts` and register it in `CATALOG`. It returns a label, an optional value and a `viz`.

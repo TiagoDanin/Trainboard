@@ -3,16 +3,18 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { extname, join, resolve, sep } from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { checkPassword, checkToken, cookie, createToken, isLoggedIn } from './auth.ts';
+import { importApple } from './apple.ts';
+import { checkPassword, cookie, createToken, isLoggedIn } from './auth.ts';
 import { buildScreen, deletePage, listPages } from './blocks.ts';
 import { bedrock } from './bedrock.ts';
 import { talk, type CoachEvent, type Photo } from './coach.ts';
+import { connectorStatus, finishLogin, sync } from './connectors.ts';
 import { all, DATA_DIR, one, openVault, run } from './db.ts';
 import { canEvolve, evolutionState, recoverEvolutions, runQueued, undoEvolution } from './evolve.ts';
 import { answerProposal, KINDS } from './records.ts';
 import { sendRoutines, syncRoutines } from './routines.ts';
 import { importSamsung } from './samsung.ts';
-import { connectStrava, sourceStatus, syncHevy, syncStrava } from './sources.ts';
+import { sourceStatus, syncHevy } from './sources.ts';
 import { UserError } from './util.ts';
 
 const PORT = Number(process.env.PORT ?? 8080);
@@ -55,7 +57,7 @@ const secret = (value: unknown, name: string) => {
 
 async function state() {
   return {
-    sources: { ...sourceStatus(vault), bedrock: { connected: !!await bedrock() } },
+    sources: { ...sourceStatus(vault), bedrock: { connected: !!await bedrock() } }, connectors: connectorStatus(vault),
     messages: all('SELECT id, role, body, photo FROM (SELECT * FROM messages ORDER BY id DESC LIMIT 60) ORDER BY id'),
     proposals: all("SELECT id, kind, data FROM proposals WHERE status = 'pending' ORDER BY id").map((p) => ({ ...p, data: JSON.parse(p.data as string) })),
     kinds: KINDS, pages: listPages(), evolution: { enabled: canEvolve(), ...evolutionState() },
@@ -107,11 +109,12 @@ async function chat(req: IncomingMessage, res: ServerResponse) {
 }
 
 let importing = false;
-async function samsung(req: IncomingMessage) {
+/** A health export is large, so it goes to the disk and is erased after the import. */
+async function upload<T>(req: IncomingMessage, load: (file: string) => Promise<T>) {
   if (Number(req.headers['content-length']) > MAX_ZIP) throw new UserError('The zip is over 1 GB.');
   if (importing) throw new UserError('An import is already running.');
   importing = true;
-  const file = join(DATA_DIR, 'samsung.zip');
+  const file = join(DATA_DIR, 'upload.zip');
   let size = 0;
   const limit = new Transform({
     transform(chunk, _, done) {
@@ -121,7 +124,7 @@ async function samsung(req: IncomingMessage) {
   });
   try {
     await pipeline(req, limit, createWriteStream(file, { mode: 0o600 }));
-    return await importSamsung(file);
+    return await load(file);
   } finally {
     importing = false;
     rmSync(file, { force: true });
@@ -154,36 +157,23 @@ const ROUTES: Record<string, Route> = {
     vault.set('hevy', key);
     return { summary: `${saved.workouts} workouts imported` };
   },
-  'POST /api/sources/strava': async (req) => {
-    const b = await readJson(req);
-    if (b.id || b.secret) {
-      vault.set('strava_id', secret(b.id, 'Client ID'));
-      vault.set('strava_secret', secret(b.secret, 'Client Secret'));
-      vault.del('strava_refresh');
-    }
-    if (vault.get('strava_refresh')) return { summary: `${(await syncStrava(vault)).activities} activities imported` };
-    if (!vault.get('strava_id')) throw new UserError('Fill in the Client ID and the Client Secret.');
-    const url = new URL('https://www.strava.com/oauth/authorize');
-    url.search = new URLSearchParams({
-      client_id: vault.get('strava_id')!, response_type: 'code', redirect_uri: `${origin(req)}/api/strava/callback`,
-      scope: 'activity:read_all', state: createToken(vault, 'strava', 600_000),
-    }).toString();
-    return { authorize: url.href };
+  'POST /api/sources/samsung': async (req) => ({ summary: `${(await upload(req, importSamsung)).days} days imported` }),
+  'POST /api/sources/apple': async (req) => ({ summary: await upload(req, importApple) }),
+  'POST /api/connectors': async (req) => {
+    const { source, values } = await readJson(req);
+    return sync(vault, String(source), (values ?? {}) as Record<string, unknown>, origin(req));
   },
-  'POST /api/sources/samsung': async (req) => ({ summary: `${(await samsung(req)).days} days imported` }),
 };
 
-async function stravaCallback(url: URL, res: ServerResponse) {
+async function connectorCallback(req: IncomingMessage, url: URL, res: ServerResponse) {
   let result = 'ok';
   try {
-    if (!checkToken(vault, 'strava', url.searchParams.get('state') ?? undefined)) throw new UserError('invalid state');
-    await connectStrava(vault, String(url.searchParams.get('code')));
-    await syncStrava(vault);
+    await finishLogin(vault, url.searchParams, origin(req));
   } catch (error) {
-    console.error('strava', (error as Error).message);
+    console.error('connector', (error as Error).message);
     result = 'error';
   }
-  res.writeHead(302, { location: `/?strava=${result}` }).end();
+  res.writeHead(302, { location: `/?connected=${result}#sources` }).end();
 }
 
 let loginQueue = Promise.resolve();
@@ -229,7 +219,7 @@ createServer(async (req, res) => {
     if (!isLoggedIn(vault, req)) return json(res, 401, { error: 'Sign in with the password.' });
     if (route === 'POST /api/logout') return void res.writeHead(204, { 'set-cookie': cookie('', !isLocal(req)) }).end();
     if (route === 'POST /api/chat') return await chat(req, res);
-    if (route === 'GET /api/strava/callback') return await stravaCallback(url, res);
+    if (route === 'GET /api/connectors/callback') return await connectorCallback(req, url, res);
     const handler = Object.hasOwn(ROUTES, route) ? ROUTES[route] : undefined;
     if (!handler) return json(res, 404, { error: 'Not found.' });
     json(res, 200, await handler(req, url));
