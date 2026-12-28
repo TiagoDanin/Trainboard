@@ -11,7 +11,7 @@ Copy `example/athlete.json` and `example/athlete.md` to `.data/` and edit them.
 | `athlete.json` | Name, place, hours from UTC, first day of history to use, the weight and body fat goal with its dates |
 | `athlete.md` | Rules the coach follows on every answer: allergies, injuries, session structure, language of the routines |
 
-Optional field of `athlete.json`: `perDumbbellUntil`, for dumbbell exercises that were logged per hand until a date (`{"incline-bench-press-dumbbell": "2026-10-03"}`).
+Optional fields of `athlete.json`: `language`, for the weekday the app writes in the titles of routines (`"pt-BR"`; English by default), and `perDumbbellUntil`, for dumbbell exercises that were logged per hand until a date (`{"incline-bench-press-dumbbell": "2026-10-03"}`).
 
 ## 2. Create the database
 
@@ -53,12 +53,14 @@ fly sprites url -o ORG -s trainboard
 
 The URL becomes public and the app asks for the password.
 
-## 5. Give the coach access to Claude
+## 5. Give the coach its models
 
-The app looks in this order:
+The coach uses GLM 4.7 Flash, Qwen3 VL (only for photos) and GLM 4.7 (only to change the app) in your AWS account. Tested in us-east-1.
 
-1. The token saved in Sources: from `claude setup-token`, or an API key.
-2. The Claude or Anthropic connector of the organization. Create it in the Fly dashboard, under Sprites, Connectors, and allow this Sprite to use it. **Leave the token empty in Sources**, because a saved token wins.
+1. In the Amazon Bedrock console, create a long-term API key.
+2. In the Fly dashboard, under Sprites, Connectors, add Amazon Bedrock with that key and its region. Set the name prefix to the name of this Sprite: with no restriction, every Sprite of the organization can spend from your AWS account.
+
+The app finds the connector by itself in up to a minute. To use other models, change `MODEL`, `PHOTO_MODEL` and `ENGINEER_MODEL` in `server/bedrock.ts`; they need to support tools in the Converse API.
 
 ## 6. Connect the sources
 
@@ -74,5 +76,6 @@ In the app, open Sources:
 |---|---|
 | `TRAINBOARD_DATA` | Data folder, `.data` by default |
 | `PORT` | 8080 by default |
-| `TRAINBOARD_CLAUDE_LOCAL=1` | Uses the Claude Code login of this computer |
+| `AWS_BEARER_TOKEN_BEDROCK` | Bedrock API key, only for a computer without the connector |
+| `AWS_REGION` | Region used with that key, `us-east-1` by default |
 | `TRAINBOARD_EVOLVE=1` | Lets the coach change the app. Only for a Sprite, where a service named `http` runs it |

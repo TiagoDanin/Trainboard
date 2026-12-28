@@ -5,7 +5,7 @@ Deadline: Friday, January 1, 2027, before midnight PST. One entry per person. Ru
 ## Requirements
 
 - [x] Runs on a Sprite
-- [ ] **Uses at least one Sprites connector.** The code supports the Claude connector, but none is connected to the live Sprite. Create it, clear the Claude token in Sources and send a message to the coach
+- [ ] **Uses at least one Sprites connector.** The coach answers through the Amazon Bedrock connector in a test copy on the Sprite. Deploy this version and send a message to the coach
 - [ ] Built during Hack-mas (December 26 to January 1). A first prototype dates from December 24: ask customer-success@email.fly.io whether it qualifies
 - [ ] The live Sprite runs the version of this repository
 - [ ] Repository public, or judges invited

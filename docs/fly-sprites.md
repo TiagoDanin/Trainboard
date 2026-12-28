@@ -9,12 +9,15 @@
 | `sprite-env services restart` | Called by the app after it swaps its own code | Tested |
 | `sprite-env keep-awake` | Held for up to 45 minutes while a change is written and checked | Tested |
 | Public URL | The app on the phone and on the computer | Tested |
-| Claude Code on the image | Runs the coach and the engineer | Tested |
-| Claude connector | Found with `sprite-env connectors find claude`; its gateway becomes the base URL of `claude -p` | **Not tested** |
+| Amazon Bedrock connector | Found with `sprite-env connectors find bedrock`; the coach and the engineer call the models through it | Tested from a copy of the app on the Sprite, with the fictional athlete |
 
 ## Connectors
 
-A connector keeps the key in the Fly gateway and the Sprite calls the service through it. Trainboard asks for the Claude one on its own and needs no setting. The current live version still runs with a token saved in the app, which takes priority.
+A connector keeps the key in the Fly gateway and the Sprite calls the service through it. Trainboard finds the Bedrock one on its own and sends the native request of the Converse API, with no key:
+
+```
+POST <gateway_base_url of the connector>/model/zai.glm-4.7-flash/converse-stream
+```
 
 Hevy accepts a key in the `api-key` header. A Custom API connector for `api.hevyapp.com` would take that key off the Sprite too. It has not been built.
 
